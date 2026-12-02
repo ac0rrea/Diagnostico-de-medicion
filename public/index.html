@@ -19,7 +19,7 @@
 <details class="panel guide"><summary>Cómo hacer un diagnóstico</summary>
 <ol>
 <li><strong>Identificar la cuenta.</strong> Completar sitio, marca y nombre de quien revisa. La fecha queda registrada al guardar o generar el informe.</li>
-<li><strong>Escanear y revisar.</strong> Usar los indicios del escaneo como punto de partida. Cada control explica qué mirar y muestra un ejemplo de qué anotar.</li>
+<li><strong>Escanear y revisar.</strong> Confirmar los datos sugeridos. En el checklist, usar los indicios para completar la nota y elegir un estado después de revisar cada control.</li>
 <li><strong>Compartir el resultado.</strong> Elegir un estado para lo revisado. Una nota breve puede incluir lo observado, el motivo pendiente o un enlace a una captura. Guardar o descargar el informe para compartirlo con Proyectos.</li>
 </ol>
 </details>
@@ -33,6 +33,7 @@
 <label class="platform">Plataforma (opcional)<select name="platform"><option value="">Por confirmar</option><option>Tiendanube</option><option>Shopify</option><option>VTEX</option><option>Magento / Adobe Commerce</option><option>Headless</option><option>Otra / por confirmar</option></select></label>
 </div>
 <div class="actions"><button id="scan" type="button" class="accent">Escanear URL <span aria-hidden="true">→</span></button><p class="hint" id="scan-status" role="status">Busca indicios en el HTML público de hasta 3 páginas.</p></div>
+<div id="site-review" class="scan-suggestion" hidden><p id="site-review-text"></p><button id="confirm-site" class="secondary" type="button">Confirmar datos sugeridos</button></div>
 <div id="scan-result" hidden></div>
 </section>
 <section class="panel" id="checklist">
@@ -52,11 +53,12 @@
 <div class="section-head"><div><p class="eyebrow">PASO 03</p><h2>Informe y derivación</h2><p>El informe reúne los resultados, pendientes y próximos pasos.</p></div></div>
 <details><summary>Agregar seguimiento para Proyectos (opcional)</summary><div class="fields extra" id="follow"></div></details>
 <div class="actions"><button type="button" id="report" class="accent">Ver informe</button><button type="button" id="save" class="secondary">Guardar en historial</button><button type="button" id="new" class="quiet">Nueva auditoría</button></div>
-<p class="hint" role="status" id="save-status">Historial guardado en este navegador.</p>
+<p class="hint" role="status" id="save-status">El historial compartido guarda un resumen de la auditoría.</p>
 </section>
 </form>
 </section>
-<section id="history" hidden><div class="hero"><div><p class="eyebrow">MEDICIÓN DIGITAL</p><h1>Historial</h1><p>Auditorías guardadas en este navegador.</p></div><button type="button" class="secondary" id="back">Volver al diagnóstico</button></div><div id="history-list" class="panel"></div></section>
+<section id="history" hidden><div class="hero"><div><p class="eyebrow">MEDICIÓN DIGITAL</p><h1>Historial compartido</h1><p>Últimos 100 resúmenes guardados por el equipo.</p></div><button type="button" class="secondary" id="back">Volver al diagnóstico</button></div><div class="panel"><button id="load-history" class="secondary" type="button">Consultar historial</button><div id="history-list" role="status"></div></div></section>
 </main></div>
 <dialog id="dialog"><div class="dialog-head"><h2>Informe de diagnóstico</h2><button type="button" id="close" class="secondary" aria-label="Cerrar informe">Cerrar</button></div><div id="report-content"></div><div class="actions"><button class="accent" id="download" type="button">Descargar informe</button></div></dialog>
+<dialog id="history-access" aria-labelledby="access-title"><form id="access-form"><h2 id="access-title">Acceso al historial</h2><p>Ingresar el código compartido del equipo para consultar o guardar.</p><label>Código de acceso<input id="access-code" type="password" autocomplete="off" maxlength="500" required></label><p id="access-message" class="hint" role="status"></p><div class="actions"><button class="accent">Continuar</button><button id="cancel-access" class="secondary" type="button">Cancelar</button></div></form></dialog>
 </body></html>

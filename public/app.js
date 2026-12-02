@@ -23,13 +23,16 @@ const follow = [
   ['priority','Prioridad',['Crítica','Alta','Media']],['assignee','Responsable del seguimiento'],['due','Próxima revisión','date'],
   ['ticket','Enlace o ID de Monday'],['next','Hallazgo, impacto y próximo paso','textarea'],['retest','Nueva prueba y resultado','textarea']
 ];
-const key = 'weare-diagnostico-historial-v1';
 let currentId = null;
 let scanData = null;
 let isExample = false;
 let scanRequest = null;
 let currentReport = null;
 let savedFields = {};
+const pendingSite = new Set();
+let historyCode = '';
+let afterAccess = null;
+let historyBusy = false;
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const options = (values, placeholder) => '<option value="">'+placeholder+'</option>'+values.map(v => '<option>'+escapeHtml(v)+'</option>').join('');
 function fields(items) {
@@ -43,6 +46,7 @@ function fields(items) {
 $('follow').innerHTML = fields(follow.map(([n,...rest]) => ['follow-'+n,...rest]));
 $('checks').innerHTML = controls.map(([key,title,hint,example]) => '<article class="check" id="control-'+key+'"><div><h3>'+title+'</h3><p>'+hint+'</p></div>'
   +'<select aria-label="Estado de '+title+'" name="state-'+key+'">'+options(Object.keys(states),'Pendiente')+'</select>'
+  +'<div class="scan-suggestion control-suggestion" id="suggest-'+key+'" hidden></div>'
   +'<label class="check-note">Nota o enlace a evidencia (opcional)<textarea maxlength="800" name="note-'+key+'" placeholder="'+escapeHtml('Ej.: '+example)+'"></textarea></label>'
   +(key === 'clarity' ? '<details id="clarity-guide" class="clarity-guide"><summary>Cómo comprobar Clarity si el escaneo no lo encuentra</summary>'
     +'<ol class="list"><li><strong>Si se tiene acceso al proyecto:</strong> abrir la tienda, interactuar con una página y buscar esa sesión en Grabaciones de Clarity.</li>'
@@ -95,19 +99,76 @@ function signalSummary(signal,data) {
   const inspected = data.clarityGtm?.filter(c => c.checked).length ?? 0;
   return (inspected ? 'Sin indicios en HTML ni en los contenedores consultados' : 'Sin indicios en el HTML')+' · verificar al navegar';
 }
+function renderSiteReview() {
+  $('site-review').hidden = !pendingSite.size;
+  const fields = [...pendingSite].map(name => name === 'brand' ? 'marca' : 'plataforma');
+  $('site-review-text').textContent = 'El escaneo sugirió '+fields.join(' y ')+'. Revisar el dato antes de confirmarlo.';
+}
+function clearSiteSuggestions(clearValues) {
+  if (clearValues) for (const name of pendingSite) setField(name,'');
+  pendingSite.clear();
+  renderSiteReview();
+}
+for (const name of ['brand','platform']) form.elements.namedItem(name).addEventListener('input',() => {
+  pendingSite.delete(name);
+  renderSiteReview();
+});
+$('confirm-site').onclick = () => clearSiteSuggestions(false);
+function proposeSite(data) {
+  clearSiteSuggestions(true);
+  for (const name of ['brand','platform']) {
+    if (data.site?.[name] && !form.elements.namedItem(name).value) {
+      setField(name,data.site[name]);
+      if (form.elements.namedItem(name).value) pendingSite.add(name);
+    }
+  }
+  renderSiteReview();
+}
+function renderSuggestions() {
+  const byControl = {ga4:'GA4',gtm:'GTM',clarity:'Clarity',pixel:'Meta Pixel'};
+  for (const [key] of controls) {
+    const node = $('suggest-'+key);
+    const signal = scanData?.signals.find(item => item.name === byControl[key]);
+    node.replaceChildren();
+    node.hidden = !signal || !(signal.pages.length || signal.containers?.length);
+    if (node.hidden) continue;
+    const suggestion = signalSummary(signal,scanData)+(signal.ids.length ? ' · '+signal.ids.join(', ') : '');
+    const summary = document.createElement('p');
+    summary.textContent = 'Sugerido por el escaneo · '+suggestion;
+    const apply = document.createElement('button');
+    apply.type = 'button';
+    apply.className = 'secondary';
+    const note = form.elements.namedItem('note-'+key);
+    const text = 'Escaneo preliminar: '+suggestion+'.';
+    const update = () => {
+      apply.disabled = note.value.includes(text) || note.value.length + text.length + (note.value ? 1 : 0) > note.maxLength;
+      apply.textContent = note.value.includes(text) ? 'Agregado a la nota' : 'Agregar a la nota';
+    };
+    apply.onclick = () => {
+      note.value = note.value.trim() ? note.value.trim()+'\n'+text : text;
+      update();
+      note.focus();
+    };
+    note.oninput = update;
+    update();
+    node.append(summary,apply);
+  }
+}
 function reset(record = null) {
   scanRequest?.abort();
   scanRequest = null;
   $('scan').disabled = false;
   form.reset();
+  clearSiteSuggestions(false);
   for (const box of form.querySelectorAll('details')) box.open = false;
-  $('save-status').textContent = 'Historial guardado en este navegador.';
+  $('save-status').textContent = 'El historial compartido guarda un resumen de la auditoría.';
   currentId = record?.id ?? null;
   savedFields = record?.fields ?? {};
   scanData = record?.scan ?? null;
   isExample = !!record?.example;
   for (const [name,value] of Object.entries(record?.fields ?? {})) setField(name,value);
   renderScan();
+  renderSuggestions();
   progress();
   $('scan-status').textContent = isExample ? 'Ejemplo ficticio. Las señales y evidencias son ilustrativas.'
     : scanData ? 'Escaneo guardado para esta URL.' : 'Busca indicios en el HTML público de hasta 3 páginas.';
@@ -141,7 +202,9 @@ $('url').addEventListener('input', () => {
   scanRequest = null;
   $('scan').disabled = false;
   scanData = null;
+  clearSiteSuggestions(true);
   renderScan();
+  renderSuggestions();
   $('scan-status').textContent = 'La URL cambió. Volver a escanear si corresponde.';
 });
 $('scan').onclick = async () => {
@@ -166,8 +229,10 @@ $('scan').onclick = async () => {
     if (!response.ok) throw Error(data.error || 'No se pudo escanear esta URL.');
     if (scanRequest !== request) return;
     scanData = data;
+    proposeSite(data);
     renderScan();
-    status.textContent = data.pages.filter(p => p.ok).length+' página(s) con HTML revisado. Los resultados del checklist se completan manualmente.';
+    renderSuggestions();
+    status.textContent = data.pages.filter(p => p.ok).length+' página(s) revisadas. Confirmar los datos y revisar las sugerencias del checklist.';
   } catch (error) {
     if (scanRequest === request) status.textContent = (error.name === 'AbortError' ? 'El escaneo superó el tiempo disponible.' : error.message)+' Se puede continuar con la ficha manual.';
   } finally {
@@ -185,6 +250,10 @@ function validateBasics() {
     input.value = input.value.trim();
   }
   if (!form.reportValidity()) return false;
+  if (pendingSite.size) {
+    $('confirm-site').focus();
+    return false;
+  }
   try {
     cleanUrl($('url').value);
     return true;
@@ -194,9 +263,6 @@ function validateBasics() {
     $('url').setCustomValidity('');
     return false;
   }
-}
-function history() {
-  try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch { return []; }
 }
 function readReport(record) {
   const f = record.fields;
@@ -236,15 +302,82 @@ $('download').onclick = () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };
+function requestAccess(action, message='') {
+  afterAccess = action;
+  $('access-code').value = '';
+  $('access-code').setCustomValidity('');
+  $('access-message').textContent = message;
+  if (!$('history-access').open) $('history-access').showModal();
+}
+$('cancel-access').onclick = () => $('history-access').close();
+$('history-access').addEventListener('cancel',() => { afterAccess = null; });
+$('cancel-access').addEventListener('click',() => { afterAccess = null; });
+$('access-form').addEventListener('submit',event => {
+  event.preventDefault();
+  const code = $('access-code').value.trim();
+  if (!/^[!-~]{16,500}$/.test(code)) {
+    $('access-code').setCustomValidity('Ingresar el código de acceso del equipo.');
+    $('access-code').reportValidity();
+    return;
+  }
+  historyCode = code;
+  $('access-code').value = '';
+  const action = afterAccess;
+  afterAccess = null;
+  $('history-access').close();
+  action?.();
+});
+$('access-code').addEventListener('input',() => $('access-code').setCustomValidity(''));
+async function sharedHistory({method='GET',body,status,onSuccess}) {
+  if (historyBusy) return;
+  if (location.protocol === 'file:') {
+    status.textContent = 'El historial compartido se habilita en Netlify. El informe se puede descargar desde la ficha.';
+    return;
+  }
+  const retry = () => sharedHistory({method,body,status,onSuccess});
+  historyBusy = true;
+  $('save').disabled = $('load-history').disabled = true;
+  status.textContent = method === 'POST' ? 'Guardando el resumen…' : 'Cargando el historial…';
+  try {
+    const result = await fetch('/.netlify/functions/history',{
+      method,headers:{...(historyCode ? {Authorization:'Bearer '+historyCode} : {}),'Content-Type':'application/json'},
+      ...(body ? {body:JSON.stringify(body)} : {}),signal:AbortSignal.timeout(12000)
+    });
+    if (!result.headers.get('content-type')?.includes('application/json')) throw Error('El historial compartido requiere el despliegue en Netlify.');
+    const data = await result.json();
+    if (result.status === 401) {
+      const wrongCode = !!historyCode;
+      historyCode = '';
+      status.textContent = 'Se necesita el código del equipo para continuar.';
+      requestAccess(retry,wrongCode ? 'El código ingresado no coincide.' : '');
+      return;
+    }
+    if (!result.ok) throw Error(data.error || 'No se pudo acceder al historial.');
+    onSuccess(data);
+  } catch (error) {
+    status.textContent = ['AbortError','TimeoutError','TypeError'].includes(error.name)
+      ? 'El historial no respondió. Volver a intentar.' : error.message;
+  } finally {
+    historyBusy = false;
+    $('save').disabled = $('load-history').disabled = false;
+  }
+}
 $('save').onclick = () => {
   if (!validateBasics()) return;
   const record = snapshot();
-  record.id ??= globalThis.crypto?.randomUUID?.() ?? String(Date.now());
-  try {
-    localStorage.setItem(key,JSON.stringify([record,...history().filter(x => x.id !== record.id)]));
-    currentId = record.id;
-    $('save-status').textContent = 'Auditoría guardada en el historial de este navegador.';
-  } catch { $('save-status').textContent = 'El navegador no permitió guardar. Se puede descargar el informe.'; }
+  if (record.example) {
+    $('save-status').textContent = 'El ejemplo se puede descargar. El historial compartido está reservado para auditorías reales.';
+    return;
+  }
+  currentId ??= crypto.randomUUID();
+  const {fields} = record;
+  const body = {
+    id:currentId,brand:fields.brand,owner:fields['meta-owner'],url:cleanUrl(fields.url),platform:fields.platform,
+    states:Object.fromEntries(controls.filter(([key]) => fields['state-'+key]).map(([key]) => [key,fields['state-'+key]]))
+  };
+  sharedHistory({method:'POST',body,status:$('save-status'),onSuccess:() => {
+    if (currentId === body.id) $('save-status').textContent = 'Resumen guardado en el historial compartido.';
+  }});
 };
 $('new').onclick = () => { reset(); $('sitio').scrollIntoView(); $('url').focus(); };
 function show(view) {
@@ -254,17 +387,20 @@ function show(view) {
     if (button.dataset.view === view) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
-  if (view === 'history') {
-    const records = history();
-    $('history-list').innerHTML = records.length ? records.map((r,i) => '<article class="history-item"><div><h3>'+escapeHtml(r.fields.brand || r.fields.url)
-      +'</h3><p>'+escapeHtml(new Date(r.updatedAt).toLocaleString('es-AR'))+(r.example ? ' · Ejemplo ficticio' : '')
-      +'</p></div><button type="button" class="secondary" data-record="'+i+'">Abrir</button></article>').join('') : '<p class="hint">Todavía no hay auditorías guardadas.</p>';
-    for (const button of $('history-list').querySelectorAll('[data-record]')) button.onclick = () => { reset(records[button.dataset.record]); show('audit'); };
-  }
+  if (view === 'history' && historyCode && !historyBusy) $('load-history').click();
   window.scrollTo(0,0);
 }
 for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => show(button.dataset.view);
 $('back').onclick = () => show('audit');
+$('load-history').onclick = () => sharedHistory({status:$('history-list'),onSuccess:({records}) => {
+  $('history-list').innerHTML = records.length ? records.map(record => {
+    const summary = controls.filter(([key]) => record.states[key]).map(([key,title]) =>
+      '<span class="pill '+(states[record.states[key]] || '')+'">'+escapeHtml(title.split(' · ')[0])+' · '+escapeHtml(record.states[key])+'</span>').join('');
+    return '<article class="history-item"><div><h3>'+escapeHtml(record.brand)+'</h3>'
+      +'<p>'+[record.site,record.platform,record.owner,new Date(record.updatedAt).toLocaleString('es-AR')].filter(Boolean).map(escapeHtml).join(' · ')+'</p>'
+      +'<div class="history-states">'+(summary || '<p>Sin controles registrados.</p>')+'</div></div></article>';
+  }).join('') : '<p class="hint">Todavía no hay auditorías guardadas.</p>';
+}});
 form.addEventListener('change',progress);
 form.addEventListener('submit',event => event.preventDefault());
 progress();

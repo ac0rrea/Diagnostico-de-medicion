@@ -122,6 +122,27 @@ export function selectRoutes(html,base) {
   const category = ranked.find(url => priority(url) === 1);
   return [...new Set([category,product,...ranked].filter(Boolean))].slice(0,2);
 }
+function siteMetadata(pages) {
+  const first = pages[0];
+  let brand = '';
+  for (const match of first.html.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs = Object.fromEntries(Array.from(match[0].matchAll(/\s([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g),
+      ([,key,a,b,c]) => [key.toLowerCase(),a ?? b ?? c]));
+    if ((attrs.property || attrs.name)?.toLowerCase() !== 'og:site_name' || !attrs.content?.trim()) continue;
+    brand = attrs.content.trim().replace(/&(?:amp|quot|apos|#39|nbsp);/gi,
+      token => ({'&amp;':'&','&quot;':'"','&apos;':"'",'&#39;':"'",'&nbsp;':' '})[token.toLowerCase()]).slice(0,100);
+    break;
+  }
+  const markers = [
+    ['Shopify',/cdn\.shopify\.com|shopify-section-|\.myshopify\.com/i],
+    ['Tiendanube',/(?:mitiendanube|tiendanube|nuvemshop)\.com|tiendanube-cdn\.net/i],
+    ['VTEX',/vtexassets\.com|vteximg\.com\.br|\.myvtex\.com/i],
+    ['Magento / Adobe Commerce',/\bMagento_(?:Theme|Catalog|Checkout)\b|\/mage\/cookies\.js/i]
+  ];
+  const html = pages.map(p => p.html ?? '').join('\n');
+  const platforms = markers.filter(([,pattern]) => pattern.test(first.url) || pattern.test(html));
+  return {brand,platform:platforms.length === 1 ? platforms[0][0] : ''};
+}
 export function summarize(pages) {
   return patterns.map(([name,signal,identifier]) => {
     const detected = pages.filter(p => p.html && signal.test(p.html));
@@ -169,7 +190,18 @@ export default async function scan(request) {
     const first = await fetchPage(url,host,signal);
     if (first.html === undefined) return respond({error:first.result},422);
     const routes = selectRoutes(first.html,new URL(first.url));
-    const pages = [first,...await Promise.all(routes.map(route => fetchPage(route,host,signal)))];
+    const base = new URL(first.url);
+    let next = routes;
+    const category = routes.find(route => priority(route) === 1);
+    const pages = [first];
+    if (category && !routes.some(route => priority(route) === 0)) {
+      const categoryPage = await fetchPage(category,host,signal);
+      pages.push(categoryPage);
+      const discoveredProduct = categoryPage.html && selectRoutes(categoryPage.html,new URL(categoryPage.url))
+        .find(route => route.origin === base.origin && route.href !== base.href && priority(route) === 0);
+      next = [discoveredProduct || routes.find(route => route !== category)].filter(Boolean);
+    }
+    pages.push(...await Promise.all(next.map(route => fetchPage(route,host,signal))));
     const signals = summarize(pages);
     const gtm = signals.find(entry => entry.name === 'GTM');
     const clarity = signals.find(entry => entry.name === 'Clarity');
@@ -180,6 +212,7 @@ export default async function scan(request) {
     return respond({
       finalUrl:first.url,
       pages:pages.map(({url,result,html}) => ({url,result,ok:html !== undefined})),
+      site:siteMetadata(pages),
       signals,
       clarityGtm
     });
