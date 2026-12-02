@@ -15,3 +15,12 @@
 .check,.clarity-guide{scroll-margin-top:18px}
 .signal a,.clarity-guide a{color:#b8d3ff}
 @media(max-width:580px){.primary-fields{grid-template-columns:1fr}.platform{max-width:none}}
+.scan-suggestion{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:#172843;border:1px solid #374e74;border-radius:7px;padding:8px 10px;margin-top:9px}
+.scan-suggestion p{font-size:.77rem;color:#d4e1f5;overflow-wrap:anywhere;min-width:0}
+.control-suggestion{grid-column:1/-1;margin-top:0}
+.control-suggestion button:disabled{cursor:default}
+#history-list{margin-top:12px}
+.history-states{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.history-states .pill{white-space:normal}
+#access-form{display:grid;gap:12px}
+#access-form p{color:var(--muted)}
