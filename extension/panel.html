@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Diagnóstico de eventos GA4</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <div class="top"><span>WE ARE</span><span>EVENTOS GA4 · GTM</span></div>
+  <main>
+    <header class="head">
+      <div class="mark" aria-hidden="true">✦</div>
+      <div>
+        <p class="eyebrow">DIAGNÓSTICO DE EVENTOS</p>
+        <h1 id="site">Abrí una tienda</h1>
+        <small id="platform"></small>
+      </div>
+    </header>
+
+    <section id="intro" class="panel">
+      <h2>Cómo se usa</h2>
+      <ol class="list">
+        <li>Abrí la tienda en esta pestaña.</li>
+        <li>Tocá <b>Recorrido automático</b>. La extensión navega la tienda, agrega un producto al carrito y llega al inicio del checkout. <b>No compra ni completa datos.</b></li>
+        <li>Si algún paso no se puede hacer solo, te lo pide y lo hacés vos. Los eventos se registran igual.</li>
+      </ol>
+      <div class="actions">
+        <button id="btn-auto" class="accent">Recorrido automático</button>
+        <button id="btn-manual" class="secondary">Recorrer a mano</button>
+      </div>
+      <p class="hint">Al empezar, la pestaña se recarga para medir desde la carga de la página. El carrito de la tienda queda con el producto agregado.</p>
+    </section>
+
+    <section id="session" hidden>
+      <div id="alert" class="alert"></div>
+      <div class="panel">
+        <div class="section-head">
+          <div><p class="eyebrow">RECORRIDO</p><h2 id="journey-title">Pasos</h2></div>
+          <div class="row-actions">
+            <button id="btn-run" class="accent">Recorrido automático</button>
+            <button id="btn-stop" class="secondary" hidden>Frenar</button>
+          </div>
+        </div>
+        <p id="journey-msg" class="hint"></p>
+        <ul id="steps" class="steps"></ul>
+        <details>
+          <summary>Pasos opcionales (a mano)</summary>
+          <ul id="steps-optional" class="steps"></ul>
+        </details>
+      </div>
+
+      <div id="results"></div>
+
+      <div class="panel">
+        <p class="eyebrow">ETIQUETAS</p>
+        <h2>Qué hay instalado</h2>
+        <div id="tags"></div>
+      </div>
+
+      <div class="panel">
+        <p class="eyebrow">EN VIVO</p>
+        <h2>Últimos eventos enviados a GA4</h2>
+        <ul id="live" class="live"></ul>
+      </div>
+
+      <div class="actions sticky">
+        <button id="btn-copy" class="accent">Copiar resumen</button>
+        <button id="btn-download" class="secondary">Descargar informe</button>
+        <button id="btn-reset" class="quiet">Empezar de nuevo</button>
+      </div>
+      <p id="toast" class="hint" role="status"></p>
+    </section>
+  </main>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>
