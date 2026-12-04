@@ -1,0 +1,104 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { isGa4Collect, parseCollect, parseItem } from '../lib/ga4.js';
+import { evaluate, eventFromDataLayer, checkParams } from '../lib/baseline.js';
+import { parseGtmContainer } from '../lib/gtm.js';
+
+test('reconoce envíos a GA4 y descarta Universal Analytics', () => {
+  assert.ok(isGa4Collect('https://region1.google-analytics.com/g/collect?v=2&tid=G-ABC123&en=page_view'));
+  assert.ok(isGa4Collect('https://sgtm.tienda.com/data?v=2&tid=G-ABC123&en=view_item'));
+  assert.ok(!isGa4Collect('https://www.google-analytics.com/collect?v=1&tid=UA-1-1&t=pageview'));
+  assert.ok(!isGa4Collect('https://example.com/api?v=2'));
+});
+
+test('lee varios eventos de un envío POST con ítems y parámetros', () => {
+  const url = 'https://region1.google-analytics.com/g/collect?v=2&tid=G-ABC123&cu=ARS&dl=https%3A%2F%2Ftienda.com%2Fp%2F1';
+  const body = 'en=view_item&epn.value=1500&pr1=idSKU1~nmRemera~pr1500~qt1\r\nen=add_to_cart&epn.value=1500&pr1=idSKU1~nmRemera~pr1500~qt1&ep.transaction_id=';
+  const events = parseCollect(url, body);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].name, 'view_item');
+  assert.equal(events[0].currency, 'ARS');
+  assert.equal(events[0].value, 1500);
+  assert.deepEqual(events[0].items[0], { item_id: 'SKU1', item_name: 'Remera', price: 1500, quantity: 1 });
+  assert.equal(events[1].name, 'add_to_cart');
+  assert.equal(events[0].measurementId, 'G-ABC123');
+});
+
+test('lee un ítem con categoría y variante', () => {
+  assert.deepEqual(parseItem('idA1~nmZapa~caCalzado~vaRojo~k0color~v0rojo'), { item_id: 'A1', item_name: 'Zapa', item_category: 'Calzado', item_variant: 'Rojo' });
+});
+
+test('normaliza eventos del dataLayer y de gtag', () => {
+  const a = eventFromDataLayer({ event: 'add_to_cart', ecommerce: { currency: 'ARS', value: 10, items: [{ item_id: '1' }] } });
+  assert.equal(a.name, 'add_to_cart');
+  assert.equal(a.items.length, 1);
+  const b = eventFromDataLayer(['event', 'view_item', { currency: 'USD', value: 3, items: [] }]);
+  assert.equal(b.name, 'view_item');
+  assert.equal(eventFromDataLayer({ event: 'gtm.js' }), null);
+  assert.equal(eventFromDataLayer({ event: 'productDetail', ecommerce: { detail: { products: [] } } }).legacy, true);
+});
+
+test('valida parámetros clave y formato', () => {
+  assert.deepEqual(checkParams({ currency: 'ARS', value: 10, items: [{ item_id: '1' }] }, ['currency', 'value', 'items']), { missing: [], errors: [] });
+  const r = checkParams({ currency: 'pesos', value: 'abc', items: [] }, ['currency', 'value', 'items']);
+  assert.deepEqual(r.missing, ['items']);
+  assert.equal(r.errors.length, 2);
+});
+
+test('evalúa contra el parámetro base con los estados del aplicativo', () => {
+  const hits = [
+    { name: 'view_item', currency: 'ARS', value: 10, items: [{ item_id: '1' }], measurementId: 'G-1', page: '/p', ts: 1 },
+    { name: 'add_to_cart', currency: 'ARS', items: [{ item_id: '1' }], measurementId: 'G-1', page: '/p', ts: 2 },
+    { name: 'view_search_results', params: { search_term: 'remera' }, items: [], measurementId: 'G-1', page: '/s', ts: 3 },
+    { name: 'scroll', items: [], measurementId: 'G-1', ts: 4 }
+  ];
+  const dl = [{ name: 'view_item_list', items: [] }];
+  const covered = new Set(['home', 'search', 'listing', 'product', 'add_to_cart', 'cart', 'checkout']);
+  const { rows, others, alert } = evaluate({ hits, dl, configured: new Set(['begin_checkout']), covered });
+  const by = Object.fromEntries(rows.map(r => [r.name, r]));
+  assert.equal(by.view_item.state, 'Correcto');
+  assert.equal(by.add_to_cart.state, 'Parcial');
+  assert.match(by.add_to_cart.notes[0], /value/);
+  assert.equal(by.begin_checkout.state, 'No detectado');
+  assert.match(by.begin_checkout.notes[0], /configurado en GTM/);
+  assert.equal(by.purchase.state, 'No verificable');
+  assert.equal(by.view_item_list.state, 'Parcial');
+  assert.equal(by.search.state, 'Correcto');
+  assert.equal(by.add_shipping_info.state, 'No verificable');
+  assert.deepEqual(others, ['scroll']);
+  assert.equal(alert, 'roja');
+  assert.ok(evaluate({ started: false }).rows.every(r => r.state === 'Pendiente'));
+});
+
+test('marca posibles duplicados', () => {
+  const ev = { name: 'view_item', currency: 'ARS', value: 1, items: [{ item_id: '1' }], measurementId: 'G-1', page: '/p' };
+  const { rows } = evaluate({ hits: [{ ...ev, ts: 100 }, { ...ev, ts: 400 }], covered: new Set(['product']) });
+  assert.match(rows.find(r => r.name === 'view_item').notes.join(' '), /posible duplicado/);
+});
+
+test('lee eventos GA4 del contenedor GTM, incluidos los dinámicos', () => {
+  const resource = {
+    version: '42',
+    macros: [{ function: '__e' }, { function: '__v', vtp_name: 'ecommerce' }],
+    tags: [
+      { function: '__googtag', vtp_tagId: 'G-ABC123' },
+      { function: '__gaawe', vtp_eventName: 'add_to_cart' },
+      { function: '__gaawe', vtp_eventName: 'purchase', paused: true },
+      { function: '__gaawe', vtp_eventName: ['macro', 0] },
+      { function: '__html', vtp_html: '<script>"resource"</script>' }
+    ],
+    predicates: [
+      { function: '_eq', arg0: ['macro', 0], arg1: 'view_item' },
+      { function: '_re', arg0: ['macro', 0], arg1: '^(begin_checkout|view_cart)$' }
+    ],
+    rules: [[['if', 0], ['add', 3]], [['if', 1], ['add', 3]]]
+  };
+  const js = `(function(){var data = {"resource": ${JSON.stringify(resource)}, "runtime": []};})()`;
+  const c = parseGtmContainer(js);
+  assert.equal(c.version, '42');
+  assert.deepEqual(c.measurementIds, ['G-ABC123']);
+  assert.deepEqual(c.events.map(e => e.name), ['add_to_cart', 'begin_checkout', 'purchase', 'view_cart', 'view_item']);
+  assert.equal(c.events.find(e => e.name === 'purchase').paused, true);
+  assert.equal(c.dynamicTags, 1);
+  assert.equal(parseGtmContainer('nada'), null);
+});

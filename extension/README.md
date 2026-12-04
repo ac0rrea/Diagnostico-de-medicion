@@ -1,0 +1,58 @@
+# WE ARE · Diagnóstico de eventos GA4 (extensión de Chrome)
+
+Detecta qué eventos de GA4 y Google Tag Manager mide una tienda online, los compara con un parámetro base de e-commerce y alerta si faltan los importantes. Usa los mismos estados que el aplicativo de diagnóstico.
+
+## Instalar (una sola vez)
+
+1. Descargar el zip `weare-eventos-ga4-vX.Y.Z.zip` y descomprimirlo en una carpeta que no se vaya a borrar.
+2. Abrir `chrome://extensions` y activar **Modo de desarrollador** (arriba a la derecha).
+3. Tocar **Cargar descomprimida** y elegir la carpeta descomprimida.
+4. Fijar la extensión con el ícono de la pieza de rompecabezas para tenerla a mano.
+
+Para actualizar, reemplazar el contenido de la carpeta por el del zip nuevo y tocar el botón de recargar de la extensión en `chrome://extensions`.
+
+## Usar
+
+1. Abrir la tienda en una pestaña y tocar el ícono de la extensión. Se abre el panel lateral.
+2. Tocar **Recorrido automático**. La extensión abre la home, prueba el buscador, entra a una categoría, abre un producto, lo agrega al carrito, abre el carrito y toca "Iniciar compra". **No completa datos ni compra.**
+3. Si un paso no se puede hacer solo (por ejemplo, un botón poco común), el panel lo marca y se hace a mano. Los eventos se registran igual. Con **Hecho** se marca un paso recorrido a mano.
+4. Con **Copiar resumen** se pega el resultado en la ficha del aplicativo o en Monday. **Descargar informe** genera un HTML imprimible.
+
+También se puede elegir **Recorrer a mano** para hacer todo el recorrido sin automatización.
+
+El carrito de la tienda queda con el producto agregado. Conviene usar una ventana de Chrome sin sesiones de cliente abiertas.
+
+## Qué revisa
+
+| Nivel | Eventos | Si faltan |
+| --- | --- | --- |
+| Críticos | view_item, add_to_cart, begin_checkout, purchase | Alerta roja |
+| Recomendados | view_item_list, select_item, view_cart, remove_from_cart, add_shipping_info, add_payment_info | Alerta naranja |
+| Buenas prácticas | search (o view_search_results), sign_up, login, add_to_wishlist, view_promotion, select_promotion | Sugerencia |
+
+En los eventos de e-commerce valida `currency`, `value` e `items`, y en purchase también `transaction_id`. Avisa si `value` no es numérico, si `currency` no es un código de 3 letras o si un evento llega duplicado o a varias propiedades.
+
+Combina tres fuentes:
+
+- **GA4:** cada envío a `/g/collect`, incluido GA4 server-side que conserve esa ruta o los parámetros `v=2` y `tid=G-…`.
+- **dataLayer:** lo que el sitio empuja, aunque no llegue a GA4.
+- **GTM:** los eventos GA4 configurados en el contenedor publicado. Solo se leen; el contenedor no se ejecuta.
+
+## Estados
+
+- **Correcto:** llegó a GA4 con los parámetros clave.
+- **Parcial:** llegó a GA4 sin algún parámetro clave, o está en el dataLayer pero no llegó a GA4 (revisar etiqueta o consentimiento).
+- **Con errores:** llegó a GA4 con parámetros mal formados.
+- **No detectado:** el recorrido pasó por ese paso y el evento no apareció.
+- **No verificable:** el recorrido no llegó a ese paso. Purchase queda así salvo una compra de prueba autorizada.
+- **Pendiente:** todavía no empezó el diagnóstico.
+
+## Privacidad
+
+La extensión solo registra mientras hay un diagnóstico abierto y solo en la pestaña donde se empezó. Los datos quedan en la memoria del navegador y se borran al cerrar la pestaña o tocar **Empezar de nuevo**. No envía nada a servidores de WE ARE ni de terceros; lo único que descarga es el contenedor GTM público de la tienda.
+
+## Desarrollo
+
+- `npm test`: pruebas de los lectores de GA4, GTM y la evaluación.
+- `node test/e2e.mjs`: carga la extensión en Chromium con Playwright y corre el recorrido contra una tienda demo local (`test/demo-store/server.mjs`).
+- `./build-zip.sh`: arma el zip para repartir en `dist/`.
