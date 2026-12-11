@@ -1,5 +1,5 @@
-import { PROFILES, TIERS, evaluate } from './lib/baseline.js';
-import { STATE_CLASS, ALERT_TEXT, configuredEvents, skippedNotes, textSummary, htmlReport } from './lib/report.js';
+import { PROFILES, TIERS } from './lib/baseline.js';
+import { STATE_CLASS, ALERT_TEXT, analyze, textSummary, htmlReport } from './lib/report.js';
 
 const $ = id => document.getElementById(id);
 let tabId = null;
@@ -44,10 +44,7 @@ function render(tab) {
   $('platform').textContent = session.journey?.platform ? `Plataforma: ${session.journey.platform}` : 'Diagnóstico en curso';
 
   const profile = session.profile || 'ecommerce';
-  const result = evaluate({
-    hits: session.hits, dl: session.dl, configured: configuredEvents(session),
-    covered: new Set(session.covered), started: true, profile, testSince: session.test?.since || 0, skipped: skippedNotes(session)
-  });
+  const result = analyze(session);
   renderTest(profile);
   $('profile').value = profile;
   $('profile-note').textContent = !session.profile ? 'Se detecta al empezar el recorrido.' : session.profileAuto ? 'Detectado automáticamente. Cambialo si no corresponde.' : '';
@@ -67,6 +64,7 @@ function render(tab) {
   renderSteps(steps.filter(s => s.auto), $('steps'));
   renderSteps(steps.filter(s => !s.auto), $('steps-optional'));
   renderResults(result);
+  renderSuite();
   renderTags();
   renderLive();
 }
@@ -105,7 +103,7 @@ function renderResults(result) {
     const ok = rows.filter(r => r.state === 'Correcto').length;
     return `<div class="panel"><div class="tier-head"><div><p class="eyebrow">SI FALTAN: ${esc(info.alert.toUpperCase())}</p><h2>${esc(info.label)}</h2></div><span class="pill">${ok}/${rows.length} correctos</span></div>
       ${rows.map(r => `<div class="event"><div class="event-top"><span>${r.label !== r.name ? `<b>${esc(r.label)}</b> ` : ''}<code>${esc(r.name)}</code></span><span class="pill ${STATE_CLASS[r.state]}">${esc(r.state)}</span></div>
-        <div class="sources"><span class="src ${r.sentCount ? 'on' : ''}">GA4${r.sentCount ? ` ×${r.sentCount}` : ''}</span><span class="src ${r.inDataLayer ? 'on' : ''}">dataLayer</span><span class="src ${r.inGtm ? 'on' : ''}">GTM</span></div>
+        <div class="sources"><span class="src ${r.sentCount ? 'on' : ''}">GA4${r.sentCount ? ` ×${r.sentCount}` : ''}</span><span class="src ${r.inDataLayer ? 'on' : ''}">dataLayer</span><span class="src ${r.inGtm ? 'on' : ''}">GTM</span>${r.history != null ? `<span class="src hist ${r.history ? 'on' : ''}">GA4 28 días ×${r.history.toLocaleString('es-AR')}</span>` : ''}</div>
         ${r.notes.length ? `<p>${esc(r.notes.join(' '))}</p>` : ''}</div>`).join('')}
       </div>`;
   }).join('') + (result.others.length ? `<div class="panel"><p class="eyebrow">OTROS</p><h2>Otros eventos enviados a GA4</h2><div class="chips">${result.others.map(n => `<span class="chip">${esc(n)}</span>`).join('')}</div></div>` : '');
@@ -126,6 +124,71 @@ function renderTags() {
       : `<p><b>${esc(id)}</b> · ${esc(c.error || 'leyendo…')}</p>`).join('')}
   </div>`;
 }
+
+let google = { connected: false, clientId: '', redirectUri: '' };
+async function refreshGoogle() {
+  const res = await chrome.runtime.sendMessage({ type: 'google:status' }).catch(() => null);
+  if (res?.ok) google = res;
+  $('g-redirect').textContent = google.redirectUri;
+  if (!$('g-client').value) $('g-client').value = google.clientId || '';
+  renderSuite();
+}
+
+function renderSuite() {
+  if (!session) return;
+  const suite = session.suite;
+  $('btn-g-connect').hidden = google.connected;
+  $('btn-g-load').hidden = $('btn-g-disconnect').hidden = !google.connected;
+  $('btn-g-load').disabled = !!suite?.loading;
+  $('btn-g-load').textContent = suite?.loading ? 'Leyendo…' : suite?.loadedAt ? 'Actualizar datos' : 'Traer datos de GA4 y GTM';
+  $('g-config').open = !google.clientId && !google.connected;
+  const props = suite?.ga4?.notFound ? suite.ga4.properties || [] : [];
+  $('g-property-row').hidden = !props.length;
+  if (props.length && $('g-property').options.length !== props.length + 1) {
+    $('g-property').innerHTML = '<option value="">Elegir…</option>' + props.map((p, i) => `<option value="${i}">${esc(p.name)} · ${esc(p.account)}</option>`).join('');
+  }
+  if (!suite) { $('suite').innerHTML = ''; return; }
+  const ga4 = suite.ga4;
+  const journeyNames = new Set(session.hits.map(h => h.name));
+  let html = '';
+  if (ga4?.property) {
+    const top = Object.entries(ga4.history || {}).sort((a, b) => b[1] - a[1]);
+    const live = Object.keys(ga4.realtime || {}).filter(n => journeyNames.has(n));
+    html += `<div class="suite-block"><p><b>GA4:</b> ${esc(ga4.property.name)} · ${esc(ga4.property.account)} ${ga4.property.measurementId ? ` (${esc(ga4.property.measurementId)})` : ''}</p>
+      <p>${top.length} eventos distintos en los últimos 28 días. Eventos clave: ${ga4.keyEvents.length ? ga4.keyEvents.map(esc).join(', ') : '<span class="warn">ninguno marcado</span>'}.</p>
+      ${ga4.realtime ? `<p>En tiempo real (últimos 30 min) GA4 recibió ${live.length ? `estos eventos del recorrido: ${live.map(esc).join(', ')}` : '<span class="warn">ninguno de los eventos del recorrido todavía</span>'}.</p>` : ''}
+      ${ga4.purchase?.total ? `<p>Compras en 28 días: ${ga4.purchase.total.toLocaleString('es-AR')}${ga4.purchase.withoutId ? ` · <span class="warn">${ga4.purchase.withoutId} sin transaction_id</span>` : ''}${ga4.purchase.withoutRevenue ? ` · <span class="warn">${ga4.purchase.withoutRevenue} sin ingresos</span>` : ''}</p>` : ''}</div>`;
+  } else if (ga4?.error) html += `<div class="suite-block"><p><b>GA4:</b> <span class="warn">${esc(ga4.error)}</span></p></div>`;
+  for (const [id, c] of Object.entries(suite.gtm || {})) {
+    if (c.error) { html += `<div class="suite-block"><p><b>${esc(id)}:</b> <span class="warn">${esc(c.error)}</span></p></div>`; continue; }
+    html += `<div class="suite-block"><p><b>${esc(id)}</b> · ${esc(c.name)} · versión publicada ${esc(c.versionId)}${c.versionName ? ` (${esc(c.versionName)})` : ''} · ${c.ga4Events.length} etiquetas de eventos GA4</p>
+      ${c.pendingChanges ? `<p class="warn">Hay ${c.pendingChanges} cambio(s) sin publicar en los espacios de trabajo.</p>` : ''}
+      ${c.issues.length ? `<ul>${c.issues.map(i => `<li class="${i.kind === 'conversion_on_load' ? 'bad' : 'warn'}">${esc(i.text)}</li>`).join('')}</ul>` : '<p>No se encontraron problemas en la configuración de las etiquetas GA4.</p>'}</div>`;
+  }
+  if (suite.loading) html = '<p class="hint">Leyendo GA4 y Tag Manager…</p>';
+  $('suite').innerHTML = html;
+}
+
+async function googleAction(msg, okText) {
+  const res = await send(msg);
+  if (!res?.ok) toast(res?.error || 'No se pudo completar.');
+  else if (okText) toast(okText);
+  await refreshGoogle();
+  return res;
+}
+
+$('btn-g-connect').addEventListener('click', async () => {
+  const res = await googleAction({ type: 'google:connect' }, 'Cuenta de Google conectada.');
+  if (res?.ok && session) googleAction({ type: 'google:load' });
+});
+$('btn-g-load').addEventListener('click', () => googleAction({ type: 'google:load' }));
+$('btn-g-disconnect').addEventListener('click', () => googleAction({ type: 'google:disconnect' }, 'Cuenta de Google desconectada.'));
+$('btn-g-save').addEventListener('click', () => googleAction({ type: 'google:client', clientId: $('g-client').value }, 'ID de cliente guardado.'));
+$('g-property').addEventListener('change', e => {
+  const p = session?.suite?.ga4?.properties?.[Number(e.target.value)];
+  if (p && e.target.value !== '') googleAction({ type: 'google:load', property: p });
+});
+$('btn-tag-assistant').addEventListener('click', () => chrome.tabs.create({ url: 'https://tagassistant.google.com/' }));
 
 function hostsLine(s) {
   const byHost = {};
@@ -151,6 +214,7 @@ async function start(auto) {
   if ($('intro-profile').value) await send({ type: 'profile', profile: $('intro-profile').value });
   if (auto) await send({ type: 'auto' });
   await refreshTab();
+refreshGoogle();
 }
 
 $('btn-auto').addEventListener('click', () => start(true));
@@ -169,6 +233,7 @@ $('btn-reset').addEventListener('click', async () => {
   if (!confirm('¿Borrar este diagnóstico y empezar de nuevo?')) return;
   await send({ type: 'reset' });
   refreshTab();
+refreshGoogle();
 });
 document.addEventListener('click', e => {
   const btn = e.target.closest('button[data-step]');
@@ -200,3 +265,4 @@ chrome.runtime.onMessage.addListener(msg => {
 chrome.tabs.onActivated.addListener(() => { if (!fixedTab) refreshTab(); });
 chrome.tabs.onUpdated.addListener((id, info) => { if (id === tabId && info.url) refreshTab(); });
 refreshTab();
+refreshGoogle();

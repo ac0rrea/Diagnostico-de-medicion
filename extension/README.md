@@ -77,3 +77,15 @@ La extensión solo registra mientras hay un diagnóstico abierto y solo en la pe
 - `node test/e2e.mjs`: carga la extensión en Chromium con Playwright y corre el recorrido contra una tienda demo local (`test/demo-store/server.mjs`). Con `--url https://sitio.com/` corre contra un sitio real y con `--type` habilita escribir en formularios.
 - `./build-zip.sh`: arma el zip para repartir en `dist/`.
 - `node test/e2e.mjs --report informe.html`: guarda el informe generado.
+
+## Datos de GA4 y Tag Manager (opcional, v0.4.0)
+
+Si quien revisa tiene acceso a la propiedad de GA4 o al contenedor de GTM del sitio, puede tocar **Conectar con Google** en el panel (solo lectura). La extensión:
+
+- Busca la propiedad de GA4 que recibe los datos del sitio y trae los últimos 28 días por evento, los eventos clave, el tiempo real y la calidad de `purchase` (sin `transaction_id` o sin ingresos). Lo que el recorrido no pudo probar pasa a *Correcto* o *No detectado* según esos datos.
+- Lee la versión publicada de cada contenedor GTM detectado: etiquetas pausadas o sin disparador, cambios sin publicar y conversiones que se activan al cargar una página.
+- Tag Assistant no tiene API pública: el panel tiene un botón para abrirlo.
+
+Configuración (una vez): proyecto de Google Cloud con Google Analytics Admin API, Google Analytics Data API y Tag Manager API habilitadas; ID de cliente OAuth tipo *Aplicación web* con la URI de redireccionamiento `https://<id-de-la-extensión>.chromiumapp.org/` (el panel la muestra en *Configurar conexión*). El ID de cliente se carga en el panel o al armar el zip con `GOOGLE_CLIENT_ID=... ./build-zip.sh`. El campo `key` del manifest fija el ID de la extensión para que esa URI no cambie. El permiso de Google queda solo en la memoria de la sesión del navegador.
+
+Pruebas: `node test/e2e.mjs --google` simula las API de Google.

@@ -151,3 +151,63 @@ test('insights: veredicto y hallazgos en lenguaje simple', async () => {
   assert.match(ins2.title, /agregar al carrito/);
   assert.equal(ins2.findings[0].tag, 'Prioridad alta');
 });
+
+test('GTM por API: conversión que se activa al cargar la página, pausadas y cambios sin publicar', async () => {
+  const { analyzeGtmVersion } = await import('../lib/suite.js');
+  const p = (key, value) => ({ type: 'template', key, value });
+  const version = {
+    containerVersionId: '42', name: 'Lanzamiento',
+    trigger: [
+      { triggerId: '10', name: 'Paso 1 contratación', type: 'pageview', filter: [{ type: 'contains', parameter: [p('arg0', '{{Page Path}}'), p('arg1', '/contratacion')] }] },
+      { triggerId: '11', name: 'Envío OK', type: 'customEvent', customEventFilter: [{ type: 'equals', parameter: [p('arg0', '{{_event}}'), p('arg1', 'form_ok')] }] }
+    ],
+    tag: [
+      { name: 'GA4 config', type: 'googtag', parameter: [p('tagId', 'G-ABC')] },
+      { name: 'GA4 venta', type: 'gaawe', parameter: [p('eventName', 'form_submit_venta')], firingTriggerId: ['10'] },
+      { name: 'GA4 lead', type: 'gaawe', parameter: [p('eventName', 'generate_lead')], firingTriggerId: ['11'] },
+      { name: 'GA4 viejo', type: 'gaawe', parameter: [p('eventName', 'view_item_list')], firingTriggerId: ['2147479553'], paused: true }
+    ]
+  };
+  const pattern = /^purchase$|(generate_lead|lead|venta)/i;
+  const out = analyzeGtmVersion(version, { changes: [{ change: 'updated' }], conversionPattern: pattern });
+  assert.deepEqual(out.measurementIds, ['G-ABC']);
+  assert.equal(out.ga4Events.length, 3);
+  assert.equal(out.pendingChanges, 1);
+  const kinds = out.issues.map(i => `${i.kind}:${i.event}`);
+  assert.ok(kinds.includes('conversion_on_load:form_submit_venta'));
+  assert.ok(!kinds.includes('conversion_on_load:generate_lead'));
+  assert.ok(kinds.includes('paused:view_item_list'));
+  assert.match(out.issues.find(i => i.kind === 'conversion_on_load').text, /Page Path contains \/contratacion/);
+});
+
+test('GA4 por API: completa lo que no se pudo verificar y marca eventos clave', async () => {
+  const { summarizeGa4 } = await import('../lib/suite.js');
+  const row = (name, n, extra) => ({ dimensionValues: [{ value: name }], metricValues: [{ value: String(n) }, ...(extra != null ? [{ value: String(extra) }] : [])] });
+  const ga4 = summarizeGa4({
+    property: { id: 'properties/1', name: 'Tienda' },
+    history: { rows: [row('purchase', 120), row('view_item', 9000), row('add_to_cart', 700)] },
+    keyEvents: { keyEvents: [{ eventName: 'add_to_cart' }] },
+    purchase: { rows: [row('A1', 100, 5000), row('(not set)', 20, 0)] }
+  });
+  assert.equal(ga4.history.purchase, 120);
+  assert.deepEqual(ga4.purchase, { total: 120, withoutId: 20, withoutRevenue: 20 });
+  const hits = [{ name: 'view_item', currency: 'ARS', value: 1, items: [{ item_id: '1' }], measurementId: 'G-1', page: 'https://t.com/p', ts: 1 }];
+  const result = evaluate({ hits, covered: new Set(['product', 'add_to_cart', 'checkout']), suite: { history: ga4.history, keyEvents: ga4.keyEvents, purchase: ga4.purchase, gtmIssues: [] } });
+  const by = Object.fromEntries(result.rows.map(r => [r.name, r]));
+  assert.equal(by.purchase.state, 'Parcial'); // verificado por GA4, pero con compras sin transaction_id
+  assert.match(by.purchase.notes.join(' '), /20 sin transaction_id/);
+  assert.match(by.purchase.notes.join(' '), /evento clave/);
+  assert.equal(by.add_to_cart.state, 'Parcial'); // no se disparó en el recorrido, pero GA4 lo recibe
+  assert.equal(by.begin_checkout.state, 'No detectado');
+  assert.equal(by.add_shipping_info.state, 'No detectado'); // GA4 no lo registró en 28 días
+  assert.equal(by.view_item.history, 9000);
+
+  const { buildInsights } = await import('../lib/insights.js');
+  const session = { origin: 'https://t.com', profile: 'ecommerce', gaIds: ['G-1'], uaIds: [], steps: {}, covered: [], hits,
+    suite: { loadedAt: 1, ga4, gtm: { 'GTM-1': { name: 'Tienda', issues: [{ kind: 'conversion_on_load', event: 'purchase', text: 'x' }], pendingChanges: 2, ga4Events: [] } } } };
+  const ins = buildInsights(session, result);
+  assert.match(ins.title, /sin que nadie compre/);
+  assert.ok(ins.findings.some(f => f.title === 'La conversión no está marcada como evento clave'));
+  assert.ok(ins.findings.some(f => /sin publicar/.test(f.title)));
+  assert.ok(ins.findings.some(f => /sin número de pedido/.test(f.title)));
+});

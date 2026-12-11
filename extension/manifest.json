@@ -2,16 +2,41 @@
   "manifest_version": 3,
   "name": "WE ARE · Diagnóstico de eventos GA4",
   "short_name": "Eventos GA4",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Detecta qué eventos de GA4 y Google Tag Manager mide una tienda online o un sitio de contratación, y alerta si faltan los importantes.",
   "minimum_chrome_version": "116",
   "action": {
     "default_title": "Diagnóstico de eventos GA4",
-    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   },
-  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
-  "background": { "service_worker": "background.js", "type": "module" },
-  "side_panel": { "default_path": "panel.html" },
-  "permissions": ["sidePanel", "webRequest", "scripting", "storage", "tabs"],
-  "host_permissions": ["<all_urls>"]
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "permissions": [
+    "sidePanel",
+    "webRequest",
+    "scripting",
+    "storage",
+    "tabs",
+    "identity"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlhTZwc3Q8KdWb00dS4NSeKy/BXuujDu1s25KPHkS768CHIKg52y/QY5fWS3K23lJoWRd4wtmm1vlhwEKKyYSOcwshCOIU6ZUIXkslsqTv5hplVrrhWjPsIem6rbNFgJPpKFRADWKpo2snKMJiTpkTHKWydjpccMIl5pUofShfsd2bbRIE874uadSdx7puyDPldzeOoO0LS68rovboOs8M7grcIYrX3DquUg0ZDPkh6MSUD92XvTRw+qERx2O1Bw+kxKqpIarlY2jfzhFdqrfDEU5u179Ne9+ayAhKdULkYBHkIr1UbS4q6B5NrAQdvq76heti7GA9nPGWkGua0hTeQIDAQAB"
 }

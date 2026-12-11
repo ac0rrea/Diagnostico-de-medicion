@@ -130,7 +130,7 @@ export function eventFromDataLayer(entry) {
  * configured: Set de nombres de eventos configurados en GTM.
  * covered: Set de pasos del recorrido hechos. started: si el diagnóstico arrancó.
  */
-export function evaluate({ hits = [], dl = [], configured = new Set(), covered = new Set(), started = true, profile = 'ecommerce', testSince = 0, skipped = {} }) {
+export function evaluate({ hits = [], dl = [], configured = new Set(), covered = new Set(), started = true, profile = 'ecommerce', testSince = 0, skipped = {}, suite = null }) {
   const baseline = (PROFILES[profile] || PROFILES.ecommerce).baseline;
   const allNames = [...new Set([...hits, ...dl].map(e => e.name).concat([...configured]))];
   const usedByPattern = new Set();
@@ -183,11 +183,55 @@ export function evaluate({ hits = [], dl = [], configured = new Set(), covered =
         : skipped[def.step] || 'El recorrido no llegó a este paso.');
       if (inGtm) notes.push(`Está configurado en GTM${custom.length ? ` (${names.filter(n => configured.has(n)).join(', ')})` : ''}.`);
     }
-    return { ...def, label: def.label || def.name, state, notes, sentCount: sent.length, inDataLayer: pushed.length > 0, inGtm };
+    let history = null;
+    if (suite) ({ state, history } = applySuite({ def, names, state, notes, suite, sentNames: sent.map(h => h.name) }));
+    return { ...def, label: def.label || def.name, state, notes, sentCount: sent.length, inDataLayer: pushed.length > 0, inGtm, history };
   });
   const known = new Set([...baseline.flatMap(d => [d.name, ...(d.aliases || [])]), ...usedByPattern]);
   const others = [...new Set(hits.map(h => h.name).filter(n => !known.has(n)))];
   return { rows, others, alert: alertLevel(rows) };
+}
+
+const fmt = n => Number(n).toLocaleString('es-AR');
+
+// Suma lo que dicen las API de GA4 y GTM (si hay acceso) al resultado del recorrido.
+function applySuite({ def, names, state, notes, suite, sentNames }) {
+  const { history, keyEvents, purchase, gtmIssues = [] } = suite;
+  let total = null;
+  if (history) {
+    const found = names.filter(n => history[n] > 0);
+    // Para la conversión de leads cuenta cualquier evento del sitio que cumpla el patrón.
+    if (def.pattern && def.conversion) for (const n of Object.keys(history)) if (def.pattern.test(n) && !/^form_(start|submit)$/.test(n) && !found.includes(n)) found.push(n);
+    total = found.reduce((a, n) => a + history[n], 0);
+    const label = found.length && (found.length > 1 || found[0] !== def.name) ? ` (${found.map(n => `${n}: ${fmt(history[n])}`).join(', ')})` : '';
+    if (state === 'No verificable') {
+      if (total > 0) { state = 'Correcto'; notes.length = 0; notes.push(`Verificado con GA4: ${fmt(total)} en los últimos 28 días${label}. Los parámetros no se pudieron revisar en el recorrido.`); }
+      else { state = 'No detectado'; notes.length = 0; notes.push('GA4 no registró este evento en los últimos 28 días.'); }
+    } else if (state === 'No detectado' && total > 0) {
+      state = 'Parcial';
+      notes.push(`En el recorrido no se disparó, pero GA4 registró ${fmt(total)} en los últimos 28 días${label}: se dispara solo en algunos casos.`);
+    } else if (state !== 'Pendiente') {
+      notes.push(total > 0 ? `GA4: ${fmt(total)} en los últimos 28 días${label}.` : 'GA4 no registró este evento en los últimos 28 días: lo que se vio en el recorrido podría no estar llegando a la propiedad conectada.');
+    }
+    if (def.step === 'purchase' && purchase?.total) {
+      const issues = [];
+      if (purchase.withoutId) issues.push(`${fmt(purchase.withoutId)} sin transaction_id`);
+      if (purchase.withoutRevenue) issues.push(`${fmt(purchase.withoutRevenue)} sin ingresos`);
+      if (issues.length) {
+        notes.push(`De ${fmt(purchase.total)} compras en GA4: ${issues.join(', ')}.`);
+        if (state === 'Correcto') state = 'Parcial';
+      }
+    }
+  }
+  if ((def.conversion || def.step === 'purchase') && keyEvents && state !== 'Pendiente') {
+    const measured = [...new Set([...sentNames, ...names.filter(n => history?.[n] > 0)])];
+    if (measured.length && !measured.some(n => keyEvents.includes(n))) notes.push(`No está marcado como evento clave en GA4 (${measured.join(', ')}): no cuenta como conversión en los informes.`);
+  }
+  for (const issue of gtmIssues.filter(i => names.includes(i.event) || (def.pattern && def.conversion && i.kind === 'conversion_on_load' && def.pattern.test(i.event)))) {
+    notes.push(`GTM: ${issue.text}`);
+    if (issue.kind === 'conversion_on_load' && ['Correcto', 'Parcial'].includes(state)) state = 'Con errores';
+  }
+  return { state, history: total };
 }
 
 function duplicates(sent) {

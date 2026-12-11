@@ -64,3 +64,13 @@ select{font:inherit;font-size:.8rem;color:var(--ink);background:#0d1729;border:1
 .check-row{display:flex;gap:7px;align-items:flex-start;font-size:.74rem;color:var(--muted);margin-top:8px;line-height:1.4}
 .warn{color:#ffbc72}
 .test-card.active{border-color:var(--orange)}
+
+.suite-card .field { margin-top: 10px; }
+.suite-card input { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.06); color: inherit; font: inherit; }
+code.block { display: block; word-break: break-all; padding: 8px; margin: 6px 0; border-radius: 8px; background: rgba(255,255,255,.06); font-size: 12px; }
+.suite-block { margin-top: 10px; font-size: 13px; }
+.suite-block p { margin: 4px 0; }
+.suite-block ul { margin: 4px 0; padding-left: 18px; }
+.suite-block .warn, .tags .warn { color: #ffb020; }
+.suite-block .bad { color: #ff6b5b; }
+.src.hist { border-style: dashed; }

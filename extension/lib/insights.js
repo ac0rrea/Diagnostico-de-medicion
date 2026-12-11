@@ -159,6 +159,42 @@ export function buildInsights(session, result) {
     steps.push(`Sumar ${list(missingRec.map(r => r.name))}.`);
   }
 
+  // 8b. Lo que se ve con acceso a GA4 y Tag Manager.
+  const suite = session.suite?.loadedAt ? session.suite : null;
+  if (suite) {
+    const gtmOk = Object.entries(suite.gtm || {}).filter(([, c]) => !c.error);
+    const onLoad = gtmOk.flatMap(([, c]) => c.issues.filter(i => i.kind === 'conversion_on_load'));
+    if (onLoad.length && !inflatedFinding(findings)) {
+      findings.push({ light: 'bad', tag: 'Prioridad alta', title: 'Las conversiones están infladas',
+        text: `En Tag Manager, ${list(onLoad.map(i => `"${i.event}"`))} se activa al cargar una página, no al completar la acción. Cada visita a esa página se cuenta como conversión aunque nadie compre ni envíe nada.`, who: 'Paid Media y analítica' });
+      steps.push(`Cambiar en GTM el disparador de ${list(onLoad.map(i => i.event))} para que se active solo cuando la acción se completa.`);
+    }
+    const paused = gtmOk.flatMap(([, c]) => c.issues.filter(i => i.kind === 'paused' || i.kind === 'no_trigger'));
+    if (paused.length) {
+      findings.push({ light: 'warn', tag: 'A revisar', title: 'Hay etiquetas de GA4 que nunca se activan',
+        text: `En Tag Manager hay ${paused.length} etiqueta(s) de eventos pausadas o sin disparador (${list(paused.map(i => i.event || i.tag))}). Si se armaron para medir algo, hoy no miden nada.`, who: 'Analítica' });
+      steps.push('Decidir si las etiquetas pausadas en GTM se activan o se eliminan.');
+    }
+    const pendingChanges = gtmOk.reduce((a, [, c]) => a + (c.pendingChanges || 0), 0);
+    if (pendingChanges) {
+      findings.push({ light: 'warn', tag: 'A revisar', title: 'Hay cambios en Tag Manager sin publicar',
+        text: `El contenedor tiene ${pendingChanges} cambio(s) guardados que no están publicados. El sitio sigue usando la versión anterior: conviene confirmar si se publican o se descartan.`, who: 'Analítica' });
+      steps.push('Revisar los cambios sin publicar en GTM y publicarlos o descartarlos.');
+    }
+    const notKey = rows.filter(r => (r.conversion || r.name === 'purchase') && /evento clave/.test(r.notes.join(' ')));
+    if (notKey.length) {
+      findings.push({ light: notKey.some(r => r.tier === 'critico') ? 'bad' : 'warn', tag: 'Prioridad alta', title: 'La conversión no está marcada como evento clave',
+        text: `${list(notKey.map(r => r.label || r.name))} se mide, pero en GA4 no está marcado como evento clave. Así no aparece como conversión en los informes ni se puede importar a Google Ads.`, who: 'Analítica y Paid Media' });
+      steps.push(`Marcar ${list(notKey.map(r => r.name))} como evento clave en GA4.`);
+    }
+    const p = suite.ga4?.purchase;
+    if (p?.total && (p.withoutId || p.withoutRevenue)) {
+      findings.push({ light: 'warn', tag: 'A revisar', title: 'Hay ventas en GA4 sin número de pedido o sin monto',
+        text: `En los últimos 28 días GA4 registró ${p.total.toLocaleString('es-AR')} compras${p.withoutId ? `; ${p.withoutId.toLocaleString('es-AR')} sin número de pedido` : ''}${p.withoutRevenue ? `; ${p.withoutRevenue.toLocaleString('es-AR')} sin monto` : ''}. Eso impide cruzar las ventas con la plataforma y subestima los ingresos.`, who: 'Analítica y desarrollo' });
+      steps.push('Revisar que purchase envíe siempre transaction_id y value.');
+    }
+  }
+
   // 9. Lo que funciona.
   const good = rows.filter(r => r.state === 'Correcto');
   if (good.length) {
@@ -181,10 +217,11 @@ export function buildInsights(session, result) {
   const conv = profile === 'leads' ? 'las solicitudes' : 'las ventas';
   const testedCritical = critical.filter(r => r.state !== 'No verificable');
   let title, lead;
-  const inflated = findings.find(f => f.title === 'Las conversiones están infladas');
+  const inflated = inflatedFinding(findings);
   if (inflated) {
-    title = 'Las conversiones se cuentan <b>sin que nadie envíe</b> el formulario';
-    lead = `La conversión de ${site} se dispara al abrir el formulario. Hoy los reportes muestran más solicitudes de las reales y las campañas aprenden de datos equivocados.`;
+    title = profile === 'leads' ? 'Las conversiones se cuentan <b>sin que nadie envíe</b> el formulario' : 'Las ventas se cuentan <b>sin que nadie compre</b>';
+    lead = profile === 'leads' ? `La conversión de ${site} se dispara al abrir el formulario. Hoy los reportes muestran más solicitudes de las reales y las campañas aprenden de datos equivocados.`
+      : `La conversión de ${site} se dispara al cargar una página, no al terminar la compra. Hoy los reportes muestran más ventas de las reales y las campañas aprenden de datos equivocados.`;
   } else if (badCritical.length) {
     title = `${what[0].toUpperCase() + what.slice(1)} no mide la acción de <b>${plain(badCritical[0])}</b>`;
     lead = `En ${site} faltan o fallan ${badCritical.length} de los ${critical.length} eventos más importantes. Sin ellos no se puede seguir el camino hasta ${conv} ni optimizar las campañas.`;
@@ -221,3 +258,5 @@ export function buildInsights(session, result) {
   };
   return { title, lead, phases, findings, steps: [...new Set(steps)].slice(0, 6), counts };
 }
+
+function inflatedFinding(findings) { return findings.find(f => f.title === 'Las conversiones están infladas'); }

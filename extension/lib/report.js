@@ -1,4 +1,4 @@
-import { TIERS, PROFILES } from './baseline.js';
+import { TIERS, PROFILES, evaluate } from './baseline.js';
 import { buildInsights, LIGHT } from './insights.js';
 
 const stepsOf = session => PROFILES[session.profile || 'ecommerce'].steps;
@@ -19,7 +19,26 @@ export const ALERT_TEXT = {
 export function configuredEvents(session) {
   const set = new Set();
   for (const c of Object.values(session.gtm || {})) for (const e of c.events || []) if (!e.paused) set.add(e.name);
+  for (const c of Object.values(session.suite?.gtm || {})) for (const e of c.ga4Events || []) if (!e.paused && !e.dynamic && e.eventName) set.add(e.eventName);
   return set;
+}
+
+/** Lo que aportan las API de GA4 y GTM a la evaluación, si se conectaron. */
+export function suiteForEval(session) {
+  const suite = session.suite;
+  if (!suite || suite.loading) return null;
+  const ga4 = suite.ga4 && !suite.ga4.error ? suite.ga4 : null;
+  const gtmIssues = Object.values(suite.gtm || {}).flatMap(c => c.issues || []);
+  if (!ga4 && !gtmIssues.length) return null;
+  return { history: ga4?.history || null, keyEvents: ga4?.keyEvents || null, purchase: ga4?.purchase || null, gtmIssues };
+}
+
+export function analyze(session) {
+  return evaluate({
+    hits: session.hits, dl: session.dl, configured: configuredEvents(session),
+    covered: new Set(session.covered), started: true, profile: session.profile || 'ecommerce',
+    testSince: session.test?.since || 0, skipped: skippedNotes(session), suite: suiteForEval(session)
+  });
 }
 
 // Pasos que el recorrido salteó porque el sitio no los tiene (ej.: sin banners).
@@ -32,7 +51,7 @@ export function textSummary(session, result) {
   const ins = buildInsights(session, result);
   const lines = [`Diagnóstico de eventos GA4 · ${session.origin}`, `Fecha: ${date} · Tipo de sitio: ${profileLabel(session)}`, '',
     ins.title.replace(/<\/?b>/g, ''), ins.lead, '', 'Hallazgos:', ...ins.findings.map(f => `- [${f.tag}] ${f.title}: ${f.text}`), '',
-    'Próximos pasos:', ...ins.steps.map((s, i) => `${i + 1}. ${s}`), '', '--- Detalle técnico ---', ALERT_TEXT[result.alert], ''];
+    'Próximos pasos:', ...ins.steps.map((s, i) => `${i + 1}. ${s}`), '', ...(suiteSentence(session) ? [suiteSentence(session), ''] : []), '--- Detalle técnico ---', ALERT_TEXT[result.alert], ''];
   for (const [tier, info] of Object.entries(TIERS)) {
     lines.push(`${info.label}:`);
     for (const r of result.rows.filter(row => row.tier === tier)) {
@@ -174,6 +193,7 @@ ${ins.findings.map((f, i) => `<div class="card${i === 0 && f.light === 'bad' ? '
 <div class="hud">[ CÓMO SE HIZO ]</div>
 <h2>Un recorrido real por el sitio</h2>
 <p>Recorrimos ${esc(site)} como lo haría una persona${profile === 'leads' ? ', hasta abrir el formulario de contratación sin enviarlo' : ', hasta iniciar la compra sin pagar'}, y registramos cada evento que llegó a Google Analytics 4. También revisamos lo configurado en Google Tag Manager.</p>
+${suiteSentence(session) ? `<p>${esc(suiteSentence(session))}</p>` : ''}
 <p>${session.test?.finishedAt ? 'Incluye una prueba autorizada por la marca.' : (profile === 'leads' ? 'El envío del formulario solo se confirma con un envío de prueba autorizado.' : 'La compra solo se confirma con una compra de prueba autorizada.')}</p>
 </div>
 </div></section>
@@ -190,13 +210,43 @@ ${result.others.length ? `<h3>Otros eventos enviados a GA4</h3><p><code>${esc(re
 ${(session.uaIds || []).length ? `<li><b>Universal Analytics:</b> ${esc(session.uaIds.join(', '))} (ya no recibe datos)</li>` : ''}
 ${gtm || '<li>No se detectó un contenedor de Google Tag Manager.</li>'}
 </ul>
+${suiteAnnex(session)}
 <h3>Recorrido</h3>
 <ul class="plain">${steps}</ul>
 </div></section>
 
 <footer class="band"><div class="wrap">
 <span>WE ARE · Diagnóstico de medición digital</span>
-<span class="meta">// FUENTE: RECORRIDO CON LA EXTENSIÓN DE EVENTOS GA4 · ${esc(date.toLocaleString('es-AR'))}${session.journey?.platform ? ` · ${esc(session.journey.platform.toUpperCase())}` : ''}</span>
+<span class="meta">// FUENTE: RECORRIDO CON LA EXTENSIÓN DE EVENTOS GA4${suiteSentence(session) ? ' + API DE GA4 Y GTM' : ''} · ${esc(date.toLocaleString('es-AR'))}${session.journey?.platform ? ` · ${esc(session.journey.platform.toUpperCase())}` : ''}</span>
 </div></footer>
 </body></html>`;
+}
+
+function suiteSentence(session) {
+  const suite = session.suite;
+  if (!suite?.loadedAt) return '';
+  const ga4 = suite.ga4?.property;
+  const gtm = Object.values(suite.gtm || {}).filter(c => !c.error);
+  if (!ga4 && !gtm.length) return '';
+  return `Además, con acceso de lectura a la cuenta, cruzamos el recorrido con ${[ga4 ? `los últimos 28 días de GA4 (${ga4.name})` : '', gtm.length ? `la versión publicada de Tag Manager (${gtm.map(c => c.name).join(', ')})` : ''].filter(Boolean).join(' y ')}.`;
+}
+
+function suiteAnnex(session) {
+  const suite = session.suite;
+  if (!suite?.loadedAt) return '';
+  const esc2 = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const items = [];
+  const ga4 = suite.ga4;
+  if (ga4?.property) {
+    const top = Object.entries(ga4.history || {}).sort((a, b) => b[1] - a[1]).slice(0, 20);
+    items.push(`<li><b>GA4 · ${esc2(ga4.property.name)}</b>${ga4.property.measurementId ? ` (${esc2(ga4.property.measurementId)})` : ''}. Eventos clave: ${esc2(ga4.keyEvents.join(', ') || 'ninguno')}.${ga4.purchase?.total ? ` Compras en 28 días: ${ga4.purchase.total}${ga4.purchase.withoutId ? `, ${ga4.purchase.withoutId} sin transaction_id` : ''}${ga4.purchase.withoutRevenue ? `, ${ga4.purchase.withoutRevenue} sin ingresos` : ''}.` : ''}</li>`);
+    if (top.length) items.push(`<li><b>Eventos más frecuentes en 28 días:</b> ${top.map(([n, c]) => `<code>${esc2(n)}</code> ${c.toLocaleString('es-AR')}`).join(' · ')}</li>`);
+  } else if (ga4?.error) items.push(`<li><b>GA4:</b> ${esc2(ga4.error)}</li>`);
+  for (const [id, c] of Object.entries(suite.gtm || {})) {
+    if (c.error) { items.push(`<li><b>${esc2(id)}:</b> ${esc2(c.error)}</li>`); continue; }
+    items.push(`<li><b>${esc2(id)} · ${esc2(c.name)}</b>: versión publicada ${esc2(c.versionId)}${c.versionName ? ` (${esc2(c.versionName)})` : ''}, ${c.ga4Events.length} etiquetas de eventos GA4${c.pendingChanges ? `, ${c.pendingChanges} cambio(s) sin publicar` : ''}.${c.issues.length ? ` ${c.issues.map(i => esc2(i.text)).join(' ')}` : ''}</li>`);
+    const rows = c.ga4Events.filter(e => e.eventName).slice(0, 40);
+    if (rows.length) items.push(`<li><b>Disparadores en ${esc2(id)}:</b> ${rows.map(e => `<code>${esc2(e.eventName)}</code> ← ${esc2(e.triggers.map(t => `${t.name} (${t.label})`).join(', ') || 'sin disparador')}${e.paused ? ' [pausada]' : ''}`).join(' · ')}</li>`);
+  }
+  return `<h3>Datos de la cuenta (GA4 y Tag Manager)</h3><ul class="plain">${items.join('')}</ul>`;
 }

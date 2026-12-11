@@ -1,5 +1,6 @@
 import { isGa4Collect, parseCollect } from './lib/ga4.js';
-import { eventFromDataLayer } from './lib/baseline.js';
+import { eventFromDataLayer, LEAD_CONVERSION } from './lib/baseline.js';
+import * as google from './lib/google.js';
 import { parseGtmContainer } from './lib/gtm.js';
 import { runJourney, stopJourney } from './journey.js';
 
@@ -250,6 +251,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       return reply({ ok: true });
     }
     if (msg.type === 'stop') { stopJourney(tabId); return reply({ ok: true }); }
+    if (msg.type.startsWith('google:')) {
+      try { return reply({ ok: true, ...(await handleGoogle(tabId, msg)) }); }
+      catch (error) { return reply({ ok: false, error: error.message }); }
+    }
     reply({ ok: false });
   })();
   return true;
@@ -260,3 +265,60 @@ chrome.tabs.onRemoved.addListener(tabId => {
     if (sessions.delete(tabId)) { persist(tabId); syncContentScripts(); }
   });
 });
+
+// --- Datos de GA4 y GTM (solo lectura, con la cuenta de Google de quien revisa) ---
+const CONVERSIONS = new RegExp(`^purchase$|${LEAD_CONVERSION.source}`, 'i');
+
+async function handleGoogle(tabId, msg) {
+  if (msg.type === 'google:status') {
+    const token = await google.getToken();
+    return { connected: !!token, clientId: await google.clientId(), redirectUri: google.redirectUri() };
+  }
+  if (msg.type === 'google:client') {
+    await chrome.storage.local.set({ googleClientId: (msg.clientId || '').trim() });
+    return {};
+  }
+  if (msg.type === 'google:connect') { await google.connect(); return { connected: true }; }
+  if (msg.type === 'google:disconnect') {
+    await google.disconnect();
+    for (const [id, s] of sessions) if (s.suite) { s.suite = null; persist(id); }
+    return { connected: false };
+  }
+  const s = sessions.get(tabId);
+  if (!s) throw new Error('Primero empezá un diagnóstico en esta pestaña.');
+  if (msg.type === 'google:load') {
+    s.suite = { loading: true, loadedAt: null, ga4: null, gtm: {}, notes: [] };
+    persist(tabId);
+    const host = (() => { try { return new URL(s.origin).host; } catch { return ''; } })();
+    const ga = s.gaIds.filter(id => /^G-/.test(id));
+    const tasks = [];
+    // GA4: la propiedad que recibe los datos del sitio.
+    tasks.push((async () => {
+      if (msg.property) return loadGa4(s, msg.property);
+      if (!ga.length) { s.suite.ga4 = { error: 'Todavía no llegó ningún envío a GA4: hacé el recorrido primero.' }; return; }
+      const found = await google.findProperty(ga, host);
+      if (found.notFound) {
+        const props = await google.listProperties().catch(() => []);
+        s.suite.ga4 = { notFound: true, error: `La cuenta conectada no tiene acceso a la propiedad de ${ga.join(', ')} (se revisaron ${found.checked} de ${found.total}).`, properties: props.slice(0, 300) };
+        return;
+      }
+      await loadGa4(s, found);
+    })().catch(error => { s.suite.ga4 = { error: error.message }; }));
+    // GTM: cada contenedor detectado en el sitio.
+    for (const id of s.gtmIds) {
+      tasks.push(google.readGtm(id, CONVERSIONS)
+        .then(data => { s.suite.gtm[id] = data; })
+        .catch(error => { s.suite.gtm[id] = { error: error.message }; }));
+    }
+    await Promise.all(tasks);
+    s.suite.loading = false;
+    s.suite.loadedAt = Date.now();
+    persist(tabId);
+    return {};
+  }
+  throw new Error('Acción desconocida');
+}
+
+async function loadGa4(s, property) {
+  s.suite.ga4 = await google.readGa4(property);
+}

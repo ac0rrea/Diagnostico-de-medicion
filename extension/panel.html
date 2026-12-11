@@ -78,6 +78,31 @@
         </div>
       </div>
 
+      <div class="panel suite-card">
+        <p class="eyebrow">CON ACCESO A LA CUENTA</p>
+        <h2>Datos de GA4 y Tag Manager</h2>
+        <p id="suite-text" class="hint">Si tenés acceso a la propiedad de GA4 o al contenedor de GTM del sitio, conectá tu cuenta de Google (solo lectura). Suma los últimos 28 días de GA4, los eventos clave y cómo están armadas las etiquetas.</p>
+        <div class="actions">
+          <button id="btn-g-connect" class="secondary">Conectar con Google</button>
+          <button id="btn-g-load" class="accent" hidden>Traer datos de GA4 y GTM</button>
+          <button id="btn-g-disconnect" class="quiet" hidden>Desconectar</button>
+          <button id="btn-tag-assistant" class="quiet" title="Abre Tag Assistant en otra pestaña">Abrir Tag Assistant</button>
+        </div>
+        <label id="g-property-row" class="field" hidden>Elegí la propiedad de GA4 del sitio
+          <select id="g-property"></select>
+        </label>
+        <div id="suite"></div>
+        <details id="g-config">
+          <summary>Configurar conexión</summary>
+          <p class="hint">Se hace una sola vez por equipo. Pegá el ID de cliente de Google que creó We-Are. En Google Cloud, la URI de redireccionamiento autorizada tiene que ser:</p>
+          <code id="g-redirect" class="block"></code>
+          <label class="field">ID de cliente de Google
+            <input id="g-client" type="text" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
+          </label>
+          <div class="actions"><button id="btn-g-save" class="secondary">Guardar</button></div>
+        </details>
+      </div>
+
       <div id="results"></div>
 
       <div class="panel">
