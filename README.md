@@ -11,6 +11,10 @@ Prototipo del Nivel 3 para una primera conversación entre Paid Media y Proyecto
 
 La ficha también se puede completar manualmente con una URL propia. La descarga genera un informe HTML independiente, legible en el navegador e imprimible. La derivación se registra en la ficha y en el informe, con campos para responsable, fecha y enlace a Monday.
 
+## Extensión de eventos GA4
+
+La carpeta `extension/` tiene una extensión de Chrome que detecta qué eventos de GA4 y GTM mide una tienda y alerta si faltan los importantes. Ver [extension/README.md](extension/README.md).
+
 ## GitHub y Netlify
 
 Subir el contenido de esta carpeta al repositorio de GitHub conectado a Netlify. El archivo `netlify.toml` establece `public` como carpeta publicada y `netlify/functions` como carpeta de funciones. Netlify instala `@netlify/blobs` desde `package.json`. No se necesita un comando de compilación. Para probar el conjunto en desarrollo se puede usar `netlify dev`. Una publicación solo estática habilita el ejemplo y la ficha manual.

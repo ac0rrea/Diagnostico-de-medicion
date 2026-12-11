@@ -1,0 +1,310 @@
+import { TIERS, PROFILES, evaluate } from './baseline.js';
+import { buildInsights, LIGHT } from './insights.js';
+
+const stepsOf = session => PROFILES[session.profile || 'ecommerce'].steps;
+const profileLabel = session => PROFILES[session.profile || 'ecommerce'].label;
+
+export const STATE_CLASS = {
+  'Correcto': 'good', 'Parcial': 'partial', 'Con errores': 'error', 'No detectado': 'absent',
+  'No verificable': 'unknown', 'No aplica': '', 'Pendiente': 'pending'
+};
+
+export const ALERT_TEXT = {
+  roja: 'Alerta roja: falta o falla un evento crítico.',
+  naranja: 'Alerta naranja: hay eventos críticos incompletos o faltan recomendados.',
+  ok: 'Los eventos críticos que se pudieron probar están bien.',
+  pendiente: 'Todavía no hay datos suficientes.'
+};
+
+export function configuredEvents(session) {
+  const set = new Set();
+  for (const c of Object.values(session.gtm || {})) for (const e of c.events || []) if (!e.paused) set.add(e.name);
+  for (const c of Object.values(session.suite?.gtm || {})) for (const e of c.ga4Events || []) if (!e.paused && !e.dynamic && e.eventName) set.add(e.eventName);
+  return set;
+}
+
+/** Lo que aportan las API de GA4 y GTM a la evaluación, si se conectaron. */
+export function suiteForEval(session) {
+  const suite = session.suite;
+  if (!suite || suite.loading) return null;
+  const ga4 = suite.ga4 && !suite.ga4.error ? suite.ga4 : null;
+  const gtmIssues = Object.values(suite.gtm || {}).flatMap(c => c.issues || []);
+  if (!ga4 && !gtmIssues.length) return null;
+  return { history: ga4?.history || null, keyEvents: ga4?.keyEvents || null, purchase: ga4?.purchase || null, gtmIssues };
+}
+
+// Dónde están los botones de WhatsApp y teléfono (ej.: "WhatsApp: encabezado en somosflux.com y botón flotante en imowi.somosflux.com").
+export function contactSummary(session) {
+  const list = (session.contacts || []).filter(c => !c.broken);
+  if (!list.length) return '';
+  const host = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return ''; } };
+  const byKind = {};
+  for (const c of list) (byKind[c.kind] ||= new Set()).add(`${c.place} en ${[...new Set(c.pages.map(host))].join(', ')}`);
+  return Object.entries(byKind).map(([k, v]) => `${k}: ${[...v].slice(0, 4).join('; ')}`).join('. ');
+}
+
+export function analyze(session) {
+  const result = evaluateSession(session);
+  const where = contactSummary(session);
+  const row = result.rows.find(r => r.name === 'contact');
+  if (row && where) {
+    row.notes = row.notes.filter(n => !/No encontré botones/.test(n));
+    row.notes.push(`Botones en el sitio: ${where}.`);
+  }
+  return result;
+}
+
+function evaluateSession(session) {
+  return evaluate({
+    hits: session.hits, dl: session.dl, configured: configuredEvents(session),
+    covered: new Set(session.covered), started: true, profile: session.profile || 'ecommerce',
+    testSince: session.test?.since || 0, skipped: skippedNotes(session), suite: suiteForEval(session)
+  });
+}
+
+// Pasos que el recorrido salteó porque el sitio no los tiene (ej.: sin banners).
+export function skippedNotes(session) {
+  return Object.fromEntries(Object.entries(session.steps || {}).filter(([, st]) => st.status === 'skip').map(([id, st]) => [id, st.note]));
+}
+
+export function textSummary(session, result) {
+  const date = new Date(session.startedAt).toLocaleString('es-AR');
+  const ins = buildInsights(session, result);
+  const lines = [`Diagnóstico de eventos GA4 · ${session.origin}`, `Fecha: ${date} · Tipo de sitio: ${profileLabel(session)}`, '',
+    ins.title.replace(/<\/?b>/g, ''), ins.lead, '', 'Hallazgos:', ...ins.findings.map(f => `- [${f.tag}] ${f.title}: ${f.text}`), '',
+    'Próximos pasos:', ...ins.steps.map((s, i) => `${i + 1}. ${s}`), '', ...(suiteSentence(session) ? [suiteSentence(session), ''] : []), '--- Detalle técnico ---', ALERT_TEXT[result.alert], ''];
+  for (const [tier, info] of Object.entries(TIERS)) {
+    lines.push(`${info.label}:`);
+    for (const r of result.rows.filter(row => row.tier === tier)) {
+      lines.push(`- ${r.label !== r.name ? `${r.label} (${r.name})` : r.name}: ${r.state}${r.notes.length ? ` (${r.notes.join(' ')})` : ''}`);
+    }
+    lines.push('');
+  }
+  if (result.others.length) lines.push(`Otros eventos enviados a GA4: ${result.others.join(', ')}`);
+  lines.push(`Propiedades GA4 que reciben datos: ${session.gaIds.filter(id => /^G-/.test(id)).join(', ') || 'ninguna'}`);
+  lines.push(`Contenedores GTM: ${session.gtmIds.join(', ') || 'ninguno'}`);
+  if ((session.uaIds || []).length) lines.push(`Universal Analytics todavía cargado: ${session.uaIds.join(', ')} (conviene quitarlo).`);
+  const done = stepsOf(session).filter(s => session.covered.includes(s.id)).map(s => s.label);
+  lines.push(`Pasos recorridos: ${done.join(', ') || 'ninguno'}`);
+  for (const f of ins.forms || []) lines.push(`Formulario: ${f.title} (${f.url}) · ${f.rows.map(r => `${r.n}. ${r.label}: ${r.state === 'ok' ? 'se mide' : r.state === 'maybe' ? 'a confirmar' : 'no se mide'}`).join(' · ')}`);
+  return lines.join('\n');
+}
+
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const LIGHT_LABEL = { ok: 'l-ok', warn: 'l-warn', bad: 'l-bad', idle: 'l-idle' };
+
+export function htmlReport(session, result) {
+  const ins = buildInsights(session, result);
+  const date = new Date(session.startedAt);
+  const dateText = date.toLocaleDateString('es-AR');
+  const site = session.origin.replace(/^https?:\/\/(www\.)?/, '');
+  const profile = session.profile || 'ecommerce';
+
+  const tiers = Object.entries(TIERS).map(([tier, info]) => `
+    <h3>${esc(info.label)} <span class="meta">· si faltan: ${esc(info.alert.toLowerCase())}</span></h3>
+    <div class="scroll"><table class="stack"><thead><tr><th>Evento</th><th>Estado</th><th>GA4</th><th>dataLayer</th><th>GTM</th><th>Detalle</th></tr></thead><tbody>
+    ${result.rows.filter(r => r.tier === tier).map(r => `<tr><td data-l="Evento">${r.label !== r.name ? `${esc(r.label)}<br>` : ''}<code>${esc(r.name)}</code></td>
+      <td data-l="Estado"><span class="light ${LIGHT_LABEL[LIGHT[r.state]]}">${esc(r.state)}</span></td>
+      <td data-l="GA4" class="n">${r.sentCount ? `Sí (${r.sentCount})` : 'No'}</td><td data-l="dataLayer" class="n">${r.inDataLayer ? 'Sí' : 'No'}</td>
+      <td data-l="GTM" class="n">${r.inGtm ? 'Configurado' : '-'}</td><td data-l="Detalle">${esc(r.notes.join(' '))}</td></tr>`).join('')}
+    </tbody></table></div>`).join('');
+  const gtm = Object.entries(session.gtm || {}).map(([id, c]) => `<li><b>${esc(id)}</b> ${c.status === 'ok'
+    ? `· versión ${esc(c.version)} · eventos GA4 configurados: ${esc((c.events || []).map(e => e.name + (e.paused ? ' (pausado)' : '')).join(', ') || 'ninguno')}`
+    : esc(c.error || c.status)}</li>`).join('');
+  const steps = stepsOf(session).map(s => {
+    const st = session.steps[s.id];
+    const done = session.covered.includes(s.id);
+    return `<li><span class="light ${done ? 'l-ok' : st?.status === 'fail' ? 'l-warn' : 'l-idle'}">${done ? 'Hecho' : st?.status === 'fail' ? 'A mano' : st?.status === 'skip' ? 'No aplica' : 'Sin hacer'}</span> <b>${esc(s.label)}</b>${st?.note ? ` · ${esc(st.note)}` : ''}</li>`;
+  }).join('');
+
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Diagnóstico de medición · ${esc(site)}</title>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&family=Chakra+Petch:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#030508;--sunk:#070b12;--raised:#0c121c;--line:#1b2533;--ink:#f2f4f7;--muted:#9aa6b6;--soft:#c9d0da;--orange:#f55726;--ok:#3ddc97;--warn:#ffc24b;--grid:rgba(255,255,255,.035)}
+*{box-sizing:border-box;min-width:0}
+html,body{background:var(--bg);color:var(--ink);margin:0}
+body{font:17px/1.6 Archivo,system-ui,sans-serif;overflow-x:clip;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.sky{position:relative;background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:80px 80px}
+.sky::before{content:"";position:absolute;inset:0 0 auto 0;height:420px;background:radial-gradient(60% 70% at 50% 0,rgba(245,87,38,.16),transparent 70%);pointer-events:none}
+.band{position:relative;padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1140px;margin-inline:auto}
+.hud,.meta,th,.num,.light,code,.pn{font-family:"Chakra Petch",system-ui,sans-serif}
+.hud{color:var(--orange);font-size:13px;letter-spacing:.08em;font-weight:600}
+.meta{color:var(--muted);font-size:13px;letter-spacing:.04em;font-weight:500}
+header.top{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+.logo{font:900 22px Archivo,system-ui,sans-serif;letter-spacing:.02em}.logo span{color:var(--orange)}
+h1{font-weight:900;font-size:clamp(30px,4.6vw,50px);line-height:1.05;letter-spacing:-.02em;margin:10px 0 14px;text-transform:uppercase;max-width:22ch}
+h1 b{color:var(--orange);font-weight:900}
+h2{font-weight:800;font-size:clamp(22px,2.6vw,28px);line-height:1.15;margin:6px 0 16px}
+h3{font-weight:800;font-size:18px;margin:0 0 6px}
+p{margin:0 0 12px;color:var(--soft);max-width:72ch}
+.lead{font-size:19px;color:var(--ink);max-width:64ch}
+.card{position:relative;background:var(--sunk);border:1px solid var(--line);border-radius:4px;padding:18px 20px}
+.card::before,.card::after{content:"";position:absolute;width:12px;height:12px;border-color:var(--orange);border-style:solid}
+.card::before{top:-1px;left:-1px;border-width:2px 0 0 2px}.card::after{bottom:-1px;right:-1px;border-width:0 2px 2px 0}
+.card.core{border-color:color-mix(in srgb,var(--orange) 60%,var(--line))}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:24px}
+.num{font-size:clamp(30px,4vw,42px);font-weight:600;line-height:1}.num.o{color:var(--orange)}
+.stats small{display:block;color:var(--muted);font-size:14px;margin-top:8px;line-height:1.4}
+.flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:24px}
+.flow .card{padding:14px 16px}
+.pn{font-size:32px;font-weight:600;line-height:1;color:transparent;-webkit-text-stroke:1.1px var(--orange)}
+.flow h3{font-size:16px;margin:8px 0 4px}.flow p{font-size:14px;margin:0 0 8px}
+.flow .alerta{border-color:var(--orange)}.flow .alerta .pn{-webkit-text-stroke:0;color:var(--orange)}
+.light{display:inline-flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap}
+.light::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
+.l-ok{color:var(--ok)}.l-warn{color:var(--warn)}.l-bad{color:var(--orange)}.l-idle{color:var(--muted)}.l-idle::before{box-shadow:none}
+.hall{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.hall h3{font-size:17px;margin:8px 0 0}.hall p{font-size:15px;margin:6px 0 0}
+.who{font-family:"Chakra Petch",system-ui,sans-serif;color:var(--muted);font-size:13px;margin-top:10px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+ol.steps{list-style:none;padding:0;margin:0;counter-reset:s}
+ol.steps li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;padding:12px 0;border-top:1px solid var(--line);color:var(--soft)}
+ol.steps li::before{content:counter(s,decimal-leading-zero);font-family:"Chakra Petch",system-ui,sans-serif;color:var(--orange);font-weight:600}
+ul.sq{list-style:none;padding:0;margin:0}
+ul.sq li{position:relative;padding-left:20px;margin:0 0 10px;color:var(--soft)}
+ul.sq li::before{content:"";position:absolute;left:0;top:.62em;width:6px;height:6px;background:var(--orange)}
+ul.plain{list-style:none;padding:0;margin:0}ul.plain li{padding:8px 0;border-top:1px solid var(--line);color:var(--soft);font-size:15px}
+.fsteps{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 6px}
+.fstep{flex:1 1 130px;border:1px solid var(--line);border-radius:4px;padding:10px 12px;background:rgba(255,255,255,.02)}
+.fstep b{display:block;font-size:14px;margin:6px 0 2px;color:var(--ink)}.fstep small{display:block;color:var(--muted);font-size:12px;line-height:1.35}
+.fstep.no{border-color:var(--orange)}
+.forms .card{margin-bottom:12px}.forms h3{font-size:18px;margin:8px 0 2px}.forms .url{color:var(--muted);font-size:13px;word-break:break-all}
+pre.code{white-space:pre-wrap;word-break:break-word;background:var(--sunk);border:1px solid var(--line);border-radius:4px;padding:12px;font-size:12.5px;color:var(--soft)}
+.annex{border-top:1px solid var(--line)}
+.annex h3{margin-top:26px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);text-align:left;font-weight:600;padding:10px 12px;border-bottom:1px solid var(--line)}
+td{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--soft)}
+td:first-child{color:var(--ink);font-weight:600}td.n{font-family:"Chakra Petch",system-ui,sans-serif;color:var(--ink);white-space:nowrap}
+code{font-size:13px}
+footer{border-top:1px solid var(--line);color:var(--muted);font-size:14px}
+footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:center}
+@media(max-width:860px){.flow{grid-template-columns:repeat(2,minmax(0,1fr))}.hall,.grid2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.flow,.stats{grid-template-columns:minmax(0,1fr)}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{border:0;padding:4px 0}.stack td::before{content:attr(data-l);display:block;font-family:"Chakra Petch",system-ui,sans-serif;font-size:12px;color:var(--muted);letter-spacing:.05em;text-transform:uppercase}}
+@media print{.band{padding:24px 28px}.card,.hall .card,.flow .card,tr{break-inside:avoid}.annex{break-before:page}}
+</style></head><body>
+<div class="sky"><section class="band"><div class="wrap">
+<header class="top"><div class="logo">WE ARE<span>.</span></div><span class="meta">// DIAGNÓSTICO DE MEDICIÓN · ${esc(dateText)}</span></header>
+<div class="hud" style="margin-top:28px">[ EVENTOS GA4 · ${esc(site.toUpperCase())} · ${esc(PROFILES[profile].label.toUpperCase())} ]</div>
+<h1>${ins.title}</h1>
+<p class="lead">${esc(ins.lead)}</p>
+<div class="stats">
+  <div class="card core"><div class="num o">${ins.counts.criticalOk}/${ins.counts.critical}</div><small>eventos clave que se miden bien</small></div>
+  <div class="card"><div class="num">${ins.counts.issues}</div><small>eventos que faltan, fallan o llegan incompletos</small></div>
+  <div class="card"><div class="num">${ins.counts.pending}</div><small>eventos que no se pudieron probar en este recorrido</small></div>
+</div>
+<div class="flow">
+${ins.phases.map((ph, i) => `<div class="card${ph.light === 'bad' ? ' alerta' : ''}"><div class="pn">${String(i + 1).padStart(2, '0')}</div><h3>${esc(ph.title)}</h3><p>${esc(ph.text)} ${esc(ph.detail)}</p><span class="light ${LIGHT_LABEL[ph.light]}">${esc(ph.status)}</span></div>`).join('')}
+</div>
+</div></section></div>
+
+<section class="band"><div class="wrap">
+<div class="hud">[ LO QUE ENCONTRAMOS ]</div>
+<h2>${ins.findings.filter(f => f.light === 'bad').length ? 'Lo que hay que resolver primero' : 'Lo que conviene mejorar'}</h2>
+<div class="hall">
+${ins.findings.map((f, i) => `<div class="card${i === 0 && f.light === 'bad' ? ' core' : ''}"><span class="light ${LIGHT_LABEL[f.light]}">${String(i + 1).padStart(2, '0')} · ${esc(f.tag)}</span><h3>${esc(f.title)}</h3><p>${esc(f.text)}</p>${f.who ? `<div class="who">// ${esc(f.who.toUpperCase())}</div>` : ''}</div>`).join('')}
+</div>
+</div></section>
+
+${formsSection(ins.forms)}
+<section class="band"><div class="wrap grid2">
+<div>
+<div class="hud">[ PRÓXIMOS PASOS ]</div>
+<h2>Qué proponemos hacer</h2>
+<ol class="steps">${ins.steps.map(s => `<li><span>${esc(s)}</span></li>`).join('') || '<li><span>Mantener la medición actual y repetir este diagnóstico después de cada cambio en el sitio.</span></li>'}</ol>
+<p style="font-size:15px;color:var(--muted);margin-top:12px">No se hace ningún cambio en el sitio sin OK de la marca.</p>
+</div>
+<div>
+<div class="hud">[ CÓMO SE HIZO ]</div>
+<h2>Un recorrido real por el sitio</h2>
+<p>Recorrimos ${esc(site)} como lo haría una persona${profile === 'leads' ? ((session.forms || []).some(f => f.walk?.steps?.length > 1) ? ', y completamos cada formulario paso por paso con datos de prueba' + ((session.forms || []).some(f => f.walk?.stop === 'submitted') ? ' hasta enviarlo' : ' sin enviarlo') : ', hasta abrir el formulario de contratación sin enviarlo') : ', hasta iniciar la compra sin pagar'}, y registramos cada evento que llegó a Google Analytics 4. También revisamos lo configurado en Google Tag Manager.</p>
+${suiteSentence(session) ? `<p>${esc(suiteSentence(session))}</p>` : ''}
+<p>${session.test?.finishedAt ? 'Incluye una prueba autorizada por la marca.' : (profile === 'leads' ? 'El envío del formulario solo se confirma con un envío de prueba autorizado.' : 'La compra solo se confirma con una compra de prueba autorizada.')}</p>
+</div>
+</div></section>
+
+<section class="band annex"><div class="wrap">
+<div class="hud">[ ANEXO TÉCNICO ]</div>
+<h2>Detalle por evento</h2>
+<p>Estados: Correcto (llegó con los datos clave), Parcial (llegó incompleto o no salió del sitio), Con errores, No detectado (el recorrido pasó por ese paso y no apareció) y No verificable (el recorrido no llegó a ese paso).</p>
+${tiers}
+${result.others.length ? `<h3>Otros eventos enviados a GA4</h3><p><code>${esc(result.others.join(', '))}</code></p>` : ''}
+<h3>Etiquetas</h3>
+<ul class="plain">
+<li><b>Propiedades GA4:</b> ${esc(session.gaIds.filter(id => /^G-/.test(id)).join(', ') || 'ninguna recibió datos')}</li>
+${(session.uaIds || []).length ? `<li><b>Universal Analytics:</b> ${esc(session.uaIds.join(', '))} (ya no recibe datos)</li>` : ''}
+${gtm || '<li>No se detectó un contenedor de Google Tag Manager.</li>'}
+</ul>
+${suiteAnnex(session)}
+${formsAnnex(ins.forms)}
+<h3>Recorrido</h3>
+<ul class="plain">${steps}</ul>
+</div></section>
+
+<footer class="band"><div class="wrap">
+<span>WE ARE · Diagnóstico de medición digital</span>
+<span class="meta">// FUENTE: RECORRIDO CON LA EXTENSIÓN DE EVENTOS GA4${suiteSentence(session) ? ' + API DE GA4 Y GTM' : ''} · ${esc(date.toLocaleString('es-AR'))}${session.journey?.platform ? ` · ${esc(session.journey.platform.toUpperCase())}` : ''}</span>
+</div></footer>
+</body></html>`;
+}
+
+function suiteSentence(session) {
+  const suite = session.suite;
+  if (!suite?.loadedAt) return '';
+  const ga4 = suite.ga4?.property;
+  const gtm = Object.values(suite.gtm || {}).filter(c => !c.error);
+  if (!ga4 && !gtm.length) return '';
+  return `Además, con acceso de lectura a la cuenta, cruzamos el recorrido con ${[ga4 ? `los últimos 28 días de GA4 (${ga4.name})` : '', gtm.length ? `la versión publicada de Tag Manager (${gtm.map(c => c.name).join(', ')})` : ''].filter(Boolean).join(' y ')}.`;
+}
+
+function suiteAnnex(session) {
+  const suite = session.suite;
+  if (!suite?.loadedAt) return '';
+  const esc2 = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const items = [];
+  const ga4 = suite.ga4;
+  if (ga4?.property) {
+    const top = Object.entries(ga4.history || {}).sort((a, b) => b[1] - a[1]).slice(0, 20);
+    items.push(`<li><b>GA4 · ${esc2(ga4.property.name)}</b>${ga4.property.measurementId ? ` (${esc2(ga4.property.measurementId)})` : ''}. Eventos clave: ${esc2(ga4.keyEvents.join(', ') || 'ninguno')}.${ga4.purchase?.total ? ` Compras en 28 días: ${ga4.purchase.total}${ga4.purchase.withoutId ? `, ${ga4.purchase.withoutId} sin transaction_id` : ''}${ga4.purchase.withoutRevenue ? `, ${ga4.purchase.withoutRevenue} sin ingresos` : ''}.` : ''}</li>`);
+    if (top.length) items.push(`<li><b>Eventos más frecuentes en 28 días:</b> ${top.map(([n, c]) => `<code>${esc2(n)}</code> ${c.toLocaleString('es-AR')}`).join(' · ')}</li>`);
+  } else if (ga4?.error) items.push(`<li><b>GA4:</b> ${esc2(ga4.error)}</li>`);
+  for (const [id, c] of Object.entries(suite.gtm || {})) {
+    if (c.error) { items.push(`<li><b>${esc2(id)}:</b> ${esc2(c.error)}</li>`); continue; }
+    items.push(`<li><b>${esc2(id)} · ${esc2(c.name)}</b>: versión publicada ${esc2(c.versionId)}${c.versionName ? ` (${esc2(c.versionName)})` : ''}, ${c.ga4Events.length} etiquetas de eventos GA4${c.pendingChanges ? `, ${c.pendingChanges} cambio(s) sin publicar` : ''}.${c.issues.length ? ` ${c.issues.map(i => esc2(i.text)).join(' ')}` : ''}</li>`);
+    const rows = c.ga4Events.filter(e => e.eventName).slice(0, 40);
+    if (rows.length) items.push(`<li><b>Disparadores en ${esc2(id)}:</b> ${rows.map(e => `<code>${esc2(e.eventName)}</code> ← ${esc2(e.triggers.map(t => `${t.name} (${t.label})`).join(', ') || 'sin disparador')}${e.paused ? ' [pausada]' : ''}`).join(' · ')}</li>`);
+  }
+  return `<h3>Datos de la cuenta (GA4 y Tag Manager)</h3><ul class="plain">${items.join('')}</ul>`;
+}
+
+const escH = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const STEP_LIGHT = { ok: ['l-ok', 'Se mide'], no: ['l-bad', 'No se mide'], maybe: ['l-warn', 'A confirmar'] };
+
+function formsSection(forms = []) {
+  if (!forms.length) return '';
+  const multi = forms.filter(f => f.multi).length;
+  return `<section class="band forms"><div class="wrap">
+<div class="hud">[ MAPA DE FORMULARIOS ]</div>
+<h2>Qué se ve de cada formulario, paso por paso</h2>
+<p>Encontramos ${forms.length} formulario${forms.length === 1 ? '' : 's'}${multi ? ` (${multi} con varios pasos)` : ''}. ${forms.some(f => f.walk?.steps?.length > 1) ? `Los completamos con datos de prueba ("Prueba Diagnóstico") paso por paso${forms.some(f => f.walk?.stop === 'submitted') ? ', hasta enviarlos' : ', sin enviarlos'}, y registramos qué llega a GA4 en cada uno.` : 'Los recorrimos sin completarlos ni enviarlos.'}</p>
+${forms.map(f => `<div class="card"><span class="light ${f.issues.some(i => i.light === 'bad') ? 'l-bad' : f.issues.some(i => i.light === 'warn') ? 'l-warn' : 'l-ok'}">${f.rows.length} paso${f.rows.length === 1 ? '' : 's'}</span>
+<h3>${escH(f.title)}</h3><div class="url">${escH(f.url.replace(/^https?:\/\//, ''))}</div>
+<div class="fsteps">${f.rows.map(r => `<div class="fstep ${r.state}"><span class="light ${STEP_LIGHT[r.state][0]}">${String(r.n).padStart(2, '0')} · ${STEP_LIGHT[r.state][1]}</span><b>${escH(r.label)}</b><small>${r.fields ? `${r.fields} campo${r.fields === 1 ? '' : 's'}${r.options > 1 ? ` · ${r.options} opciones` : ''}` : escH(r.detail)}</small></div>`).join('')}</div>
+<ul class="sq">${f.issues.map(i => `<li>${escH(i.text)}</li>`).join('')}</ul></div>`).join('')}
+</div></section>`;
+}
+
+function formsAnnex(forms = []) {
+  if (!forms.length) return '';
+  return `<h3>Especificación para medir los formularios</h3>
+<p>${escH(forms[0].spec.rules)} Los nombres de form_name y step_name son sugeridos.</p>
+${forms.map(f => `<h3 style="font-size:16px">${escH(f.title)} · <code>${escH(f.name)}</code></h3>
+<ul class="plain">${f.rows.map(r => `<li><b>Paso ${r.n}: ${escH(r.label)}</b>${r.fieldLabels.length ? ` (${escH(r.fieldLabels.join(', '))})` : ''}. ${escH(r.note)}</li>`).join('')}
+<li><b>Eventos al abrir:</b> ${escH((f.events || []).join(', ') || 'ninguno')}${f.ga4Ids.length ? ` · GA4 ${escH(f.ga4Ids.join(', '))}` : ''} · Envío: ${escH(f.server)}</li></ul>
+<pre class="code">${f.spec.pushes.map(p => `// ${escH(p.when)}\n${escH(p.code)}`).join('\n\n')}</pre>`).join('')}
+<ul class="plain">${forms[0].spec.gtm.map(t => `<li><b>GTM:</b> ${escH(t)}</li>`).join('')}${forms[0].spec.ga4.map(t => `<li><b>GA4:</b> ${escH(t.replace(/form_name = \S+/, 'form_name'))}</li>`).join('')}</ul>`;
+}

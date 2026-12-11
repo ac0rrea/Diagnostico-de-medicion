@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Diagnóstico de eventos GA4</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <div class="top"><span>WE ARE</span><span>EVENTOS GA4 · GTM</span></div>
+  <main>
+    <header class="head">
+      <div class="mark" aria-hidden="true">✦</div>
+      <div>
+        <p class="eyebrow">DIAGNÓSTICO DE EVENTOS</p>
+        <h1 id="site">Abrí una tienda</h1>
+        <small id="platform"></small>
+      </div>
+    </header>
+
+    <section id="intro" class="panel">
+      <h2>Cómo se usa</h2>
+      <ol class="list">
+        <li>Abrí la tienda en esta pestaña.</li>
+        <li>Tocá <b>Recorrido automático</b>. En una tienda, navega, agrega un producto al carrito y llega al inicio del checkout. En un sitio de contratación, elige localidad, mira los planes y abre el formulario. <b>No compra ni envía formularios.</b></li>
+        <li>Si algún paso no se puede hacer solo, te lo pide y lo hacés vos. Los eventos se registran igual.</li>
+      </ol>
+      <label class="field">Tipo de sitio
+        <select id="intro-profile">
+          <option value="">Detectar automáticamente</option>
+          <option value="ecommerce">E-commerce (carrito y checkout)</option>
+          <option value="leads">Leads y contratación (formularios)</option>
+        </select>
+      </label>
+      <div class="actions">
+        <button id="btn-auto" class="accent">Recorrido automático</button>
+        <button id="btn-manual" class="secondary">Recorrer a mano</button>
+      </div>
+      <p class="hint">Al empezar, la pestaña se recarga para medir desde la carga de la página. El carrito de la tienda queda con el producto agregado.</p>
+    </section>
+
+    <section id="session" hidden>
+      <div id="alert" class="alert"></div>
+      <div class="panel">
+        <div class="section-head">
+          <div><p class="eyebrow">RECORRIDO</p><h2 id="journey-title">Pasos</h2></div>
+          <div class="row-actions">
+            <button id="btn-run" class="accent">Recorrido automático</button>
+            <button id="btn-stop" class="secondary" hidden>Frenar</button>
+          </div>
+        </div>
+        <div class="profile-row">
+          <label class="field">Tipo de sitio
+            <select id="profile">
+              <option value="ecommerce">E-commerce (carrito y checkout)</option>
+              <option value="leads">Leads y contratación (formularios)</option>
+            </select>
+          </label>
+          <small id="profile-note"></small>
+          <div id="type-row" hidden>
+            <label class="check-row"><input type="checkbox" id="type-in-forms"> Escribir en un campo del formulario (sin enviarlo) para medir form_start</label>
+            <label class="check-row"><input type="checkbox" id="advance-forms"> Avanzar los pasos de cada formulario con datos de prueba ("Prueba Diagnóstico", @example.com)</label>
+            <label class="check-row"><input type="checkbox" id="submit-forms"> Enviar también el formulario: crea una solicitud de prueba real en el sistema del cliente</label>
+          </div>
+        </div>
+        <p id="journey-msg" class="hint"></p>
+        <ul id="steps" class="steps"></ul>
+        <details>
+          <summary>Pasos opcionales (a mano)</summary>
+          <ul id="steps-optional" class="steps"></ul>
+        </details>
+      </div>
+
+      <div class="panel test-card">
+        <p class="eyebrow">PRUEBA AUTORIZADA</p>
+        <h2 id="test-title">Compra de prueba</h2>
+        <p id="test-text" class="hint">Solo con autorización del cliente. Tocá empezar, completá la compra en la pestaña y después tocá terminé. La extensión registra purchase, envío y pago con sus parámetros.</p>
+        <div class="actions">
+          <button id="btn-test-start" class="secondary">Registrar compra de prueba</button>
+          <button id="btn-test-finish" class="accent" hidden>Terminé la prueba</button>
+          <button id="btn-test-cancel" class="quiet" hidden>Cancelar</button>
+        </div>
+      </div>
+
+      <div class="panel suite-card">
+        <p class="eyebrow">CON ACCESO A LA CUENTA</p>
+        <h2>Datos de GA4 y Tag Manager</h2>
+        <p id="suite-text" class="hint">Si tenés acceso a la propiedad de GA4 o al contenedor de GTM del sitio, conectá tu cuenta de Google (solo lectura). Suma los últimos 28 días de GA4, los eventos clave y cómo están armadas las etiquetas.</p>
+        <div class="actions">
+          <button id="btn-g-connect" class="secondary">Conectar con Google</button>
+          <button id="btn-g-load" class="accent" hidden>Traer datos de GA4 y GTM</button>
+          <button id="btn-g-disconnect" class="quiet" hidden>Desconectar</button>
+          <button id="btn-tag-assistant" class="quiet" title="Abre Tag Assistant en otra pestaña">Abrir Tag Assistant</button>
+        </div>
+        <label id="g-property-row" class="field" hidden>Elegí la propiedad de GA4 del sitio
+          <select id="g-property"></select>
+        </label>
+        <div id="suite"></div>
+        <details id="g-config">
+          <summary>Configurar conexión</summary>
+          <p class="hint">Se hace una sola vez por equipo. Pegá el ID de cliente de Google que creó We-Are. En Google Cloud, la URI de redireccionamiento autorizada tiene que ser:</p>
+          <code id="g-redirect" class="block"></code>
+          <label class="field">ID de cliente de Google
+            <input id="g-client" type="text" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
+          </label>
+          <div class="actions"><button id="btn-g-save" class="secondary">Guardar</button></div>
+        </details>
+      </div>
+
+      <div id="forms-panel" class="panel" hidden>
+        <p class="eyebrow">FORMULARIOS</p>
+        <h2>Pasos de cada formulario</h2>
+        <p class="hint">Verde: GA4 recibe un evento en ese paso. El resto no se mide.</p>
+        <div id="forms"></div>
+      </div>
+
+      <div id="results"></div>
+
+      <div class="panel">
+        <p class="eyebrow">ETIQUETAS</p>
+        <h2>Qué hay instalado</h2>
+        <div id="tags"></div>
+      </div>
+
+      <div class="panel">
+        <p class="eyebrow">EN VIVO</p>
+        <h2>Últimos eventos enviados a GA4</h2>
+        <ul id="live" class="live"></ul>
+      </div>
+
+      <div class="actions sticky">
+        <button id="btn-copy" class="accent">Copiar resumen</button>
+        <button id="btn-download" class="secondary">Descargar informe</button>
+        <button id="btn-reset" class="quiet">Empezar de nuevo</button>
+      </div>
+      <p id="toast" class="hint" role="status"></p>
+    </section>
+  </main>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>
