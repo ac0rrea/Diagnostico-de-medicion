@@ -8,26 +8,26 @@ export const TIERS = {
 };
 
 // Pasos del recorrido. auto: el recorrido automático lo intenta.
-export const STEPS = [
+export const STEPS_ECOMMERCE = [
   { id: 'home', label: 'Home', auto: true, hint: 'Abrir la home de la tienda.' },
+  { id: 'promo', label: 'Banner de promoción', auto: true, hint: 'Tocar un banner de la home.' },
   { id: 'search', label: 'Búsqueda', auto: true, hint: 'Buscar un producto con el buscador del sitio.' },
   { id: 'listing', label: 'Categoría', auto: true, hint: 'Entrar a una categoría o listado de productos.' },
   { id: 'product', label: 'Producto', auto: true, hint: 'Hacer clic en un producto del listado.' },
   { id: 'add_to_cart', label: 'Agregar al carrito', auto: true, hint: 'Elegir variante si hace falta y agregar al carrito.' },
   { id: 'cart', label: 'Carrito', auto: true, hint: 'Abrir el carrito.' },
   { id: 'checkout', label: 'Inicio del checkout', auto: true, hint: 'Tocar "Iniciar compra" o "Finalizar compra". No completar datos.' },
-  { id: 'remove', label: 'Quitar del carrito', auto: false, hint: 'Opcional: quitar un producto del carrito.' },
+  { id: 'remove', label: 'Quitar del carrito', auto: true, hint: 'Quitar el producto del carrito (después del checkout).' },
   { id: 'shipping', label: 'Envío en el checkout', auto: false, hint: 'Opcional: completar el paso de envío del checkout.' },
   { id: 'payment', label: 'Pago en el checkout', auto: false, hint: 'Opcional: elegir un medio de pago, sin pagar.' },
   { id: 'purchase', label: 'Compra de prueba', auto: false, hint: 'Solo con una compra de prueba autorizada.' },
   { id: 'account', label: 'Registro o login', auto: false, hint: 'Opcional: crear cuenta o iniciar sesión.' },
   { id: 'wishlist', label: 'Favoritos', auto: false, hint: 'Opcional: agregar un producto a favoritos.' },
-  { id: 'promo', label: 'Promociones', auto: false, hint: 'Opcional: ver y tocar un banner de promoción.' }
 ];
 
 const ECOM = ['currency', 'value', 'items'];
 
-export const BASELINE = [
+export const BASELINE_ECOMMERCE = [
   { name: 'view_item', tier: 'critico', step: 'product', params: ECOM },
   { name: 'add_to_cart', tier: 'critico', step: 'add_to_cart', params: ECOM },
   { name: 'begin_checkout', tier: 'critico', step: 'checkout', params: ECOM },
@@ -45,6 +45,39 @@ export const BASELINE = [
   { name: 'view_promotion', tier: 'buena_practica', step: 'promo', params: ['items'] },
   { name: 'select_promotion', tier: 'buena_practica', step: 'promo', params: ['items'] }
 ];
+
+// Sitios de contratación o captación por formulario (servicios, telefonía, educación, etc.).
+export const STEPS_LEADS = [
+  { id: 'home', label: 'Home', auto: true, hint: 'Abrir la home del sitio.' },
+  { id: 'gate', label: 'Localidad o zona', auto: true, hint: 'Si el sitio pide elegir localidad, elegir una.' },
+  { id: 'plans', label: 'Planes o servicios', auto: true, hint: 'Ver la página donde se muestran los planes con precio.' },
+  { id: 'cta', label: 'Clic en contratar', auto: true, hint: 'Tocar "Contratar", "Lo quiero" o el botón equivalente.' },
+  { id: 'form', label: 'Formulario abierto', auto: true, hint: 'Llegar al formulario de contratación. No enviarlo.' },
+  { id: 'form_interact', label: 'Empezar a completar', auto: false, hint: 'Opcional: escribir en un campo, sin enviar, para probar form_start.' },
+  { id: 'contact', label: 'WhatsApp o teléfono', auto: true, hint: 'Tocar el botón de WhatsApp o el teléfono (la extensión no abre la conversación).' },
+  { id: 'submit', label: 'Envío de prueba', auto: false, hint: 'Solo con un envío de prueba autorizado por el cliente.' }
+];
+
+// Nombres propios frecuentes para la conversión y los clics de un sitio de leads.
+export const LEAD_CONVERSION = /(generate_lead|lead|venta|contrat|conversion|solicitud|enviado|registro_ok|form_submit_)/i;
+const CTA_CLICK = /(select_item|select_promotion|begin_checkout|click.*(contrat|quiero|cta|plan)|(contrat|cta|plan).*click|lo_quiero)/i;
+const CONTACT_CLICK = /(whatsapp|wpp|wa_|click_to_call|call|telefono|phone|contact)/i;
+
+export const BASELINE_LEADS = [
+  { name: 'generate_lead', label: 'Conversión del formulario', tier: 'critico', step: 'submit', params: [], pattern: LEAD_CONVERSION, conversion: true },
+  { name: 'view_item_list', label: 'Vista de planes', tier: 'recomendado', step: 'plans', params: ['items'] },
+  { name: 'select_item', label: 'Clic en contratar', tier: 'recomendado', step: 'cta', params: [], pattern: CTA_CLICK },
+  { name: 'form_start', label: 'Inicio del formulario', tier: 'recomendado', step: 'form_interact', params: [] },
+  { name: 'contact', label: 'Clic a WhatsApp o teléfono', tier: 'buena_practica', step: 'contact', params: [], pattern: CONTACT_CLICK },
+  { name: 'form_submit', label: 'Envío del formulario (medición mejorada)', tier: 'buena_practica', step: 'submit', params: [] }
+];
+
+export const PROFILES = {
+  ecommerce: { label: 'E-commerce', steps: STEPS_ECOMMERCE, baseline: BASELINE_ECOMMERCE },
+  leads: { label: 'Leads y contratación', steps: STEPS_LEADS, baseline: BASELINE_LEADS }
+};
+export const STEPS = STEPS_ECOMMERCE;
+export const BASELINE = BASELINE_ECOMMERCE;
 
 export const STATES = ['Correcto', 'Parcial', 'Con errores', 'No detectado', 'No verificable', 'No aplica', 'Pendiente'];
 
@@ -97,23 +130,41 @@ export function eventFromDataLayer(entry) {
  * configured: Set de nombres de eventos configurados en GTM.
  * covered: Set de pasos del recorrido hechos. started: si el diagnóstico arrancó.
  */
-export function evaluate({ hits = [], dl = [], configured = new Set(), covered = new Set(), started = true }) {
-  const rows = BASELINE.map(def => {
-    const names = [def.name, ...(def.aliases || [])];
-    const sent = hits.filter(h => names.includes(h.name));
+export function evaluate({ hits = [], dl = [], configured = new Set(), covered = new Set(), started = true, profile = 'ecommerce', testSince = 0, skipped = {} }) {
+  const baseline = (PROFILES[profile] || PROFILES.ecommerce).baseline;
+  const allNames = [...new Set([...hits, ...dl].map(e => e.name).concat([...configured]))];
+  const usedByPattern = new Set();
+  const rows = baseline.map(def => {
+    const custom = def.pattern ? allNames.filter(n => n !== def.name && def.pattern.test(n) && !/^(page_view|user_engagement|scroll|session_start|first_visit)$/.test(n)) : [];
+    // La conversión no toma form_start ni form_submit como propia.
+    const names = [def.name, ...(def.aliases || []), ...custom.filter(n => !(def.conversion && /^form_(start|submit)$/.test(n)))];
+    names.forEach(n => n !== def.name && usedByPattern.add(n));
+    let sent = hits.filter(h => names.includes(h.name));
+    // Conversión antes de la prueba autorizada: se disparó sin que nadie enviara el formulario.
+    const early = def.conversion ? sent.filter(h => !testSince || (h.ts || 0) < testSince) : [];
+    if (def.conversion) sent = sent.filter(h => !early.includes(h));
     const pushed = dl.filter(d => names.includes(d.name));
     const inGtm = names.some(n => configured.has(n));
     const notes = [];
     let state;
     if (!started) state = 'Pendiente';
-    else if (sent.length) {
+    else if (early.length) {
+      // La conversión no puede aparecer si nadie envió el formulario.
+      state = 'Con errores';
+      const where = [...new Set(early.map(h => { try { return new URL(h.page).pathname; } catch { return h.page || ''; } }))].slice(0, 2).join(', ');
+      notes.push(`${early[0].name} se disparó sin que se enviara el formulario${where ? ` (en ${where})` : ''}. Infla las conversiones: revisar el disparador en GTM.`);
+      if (sent.length) notes.push(`En el envío de prueba también llegó (${sent.length} vez/veces).`);
+      else if (covered.has(def.step)) notes.push('En el envío de prueba no llegó.');
+    } else if (sent.length) {
       const checks = sent.map(h => ({ h, ...checkParams(h, def.params) }));
       const best = checks.find(c => !c.missing.length && !c.errors.length) || checks.find(c => !c.errors.length) || checks[0];
       if (!best.missing.length && !best.errors.length) state = 'Correcto';
       else if (best.errors.length) { state = 'Con errores'; notes.push(...best.errors); }
       else { state = 'Parcial'; notes.push(`Llega a GA4 sin: ${best.missing.join(', ')}.`); }
       if (best.missing.length && best.errors.length) notes.push(`Llega a GA4 sin: ${best.missing.join(', ')}.`);
-      if (sent[0].name !== def.name) notes.push(`Se mide como ${sent[0].name}.`);
+      const shownAs = [...new Set(sent.map(h => h.name))].filter(n => n !== def.name);
+      if (shownAs.length) notes.push(`Se mide como ${shownAs.join(', ')}.`);
+      if (def.conversion && !present(best.h, 'value')) notes.push('Sugerencia: sumar value y currency para valorizar el lead.');
       const ids = [...new Set(sent.map(h => h.measurementId).filter(Boolean))];
       if (ids.length > 1) notes.push(`Llega a ${ids.length} propiedades: ${ids.join(', ')}.`);
       const dup = duplicates(sent);
@@ -127,12 +178,14 @@ export function evaluate({ hits = [], dl = [], configured = new Set(), covered =
       if (inGtm) notes.push('Está configurado en GTM, pero no se disparó en el recorrido.');
     } else {
       state = 'No verificable';
-      notes.push(def.step === 'purchase' ? 'Requiere una compra de prueba autorizada.' : 'El recorrido no llegó a este paso.');
-      if (inGtm) notes.push('Está configurado en GTM.');
+      notes.push(def.step === 'purchase' ? 'Requiere una compra de prueba autorizada: usá "Registrar compra de prueba".'
+        : def.step === 'submit' ? 'Requiere un envío de prueba autorizado: usá "Registrar envío de prueba".'
+        : skipped[def.step] || 'El recorrido no llegó a este paso.');
+      if (inGtm) notes.push(`Está configurado en GTM${custom.length ? ` (${names.filter(n => configured.has(n)).join(', ')})` : ''}.`);
     }
-    return { ...def, state, notes, sentCount: sent.length, inDataLayer: pushed.length > 0, inGtm };
+    return { ...def, label: def.label || def.name, state, notes, sentCount: sent.length, inDataLayer: pushed.length > 0, inGtm };
   });
-  const known = new Set(BASELINE.flatMap(d => [d.name, ...(d.aliases || [])]));
+  const known = new Set([...baseline.flatMap(d => [d.name, ...(d.aliases || [])]), ...usedByPattern]);
   const others = [...new Set(hits.map(h => h.name).filter(n => !known.has(n)))];
   return { rows, others, alert: alertLevel(rows) };
 }

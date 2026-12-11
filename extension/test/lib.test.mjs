@@ -102,3 +102,32 @@ test('lee eventos GA4 del contenedor GTM, incluidos los dinámicos', () => {
   assert.equal(c.dynamicTags, 1);
   assert.equal(parseGtmContainer('nada'), null);
 });
+
+test('perfil leads: conversión propia, disparo sin envío y prueba autorizada', () => {
+  const conv = { name: 'form_submit_venta', items: [], params: {}, measurementId: 'G-1', page: 'https://sitio.com/contratacion/paso-1', ts: 100 };
+  const base = { profile: 'leads', configured: new Set(['form_submit_venta']), covered: new Set(['home', 'plans', 'cta', 'form']) };
+  let rows = evaluate({ ...base, hits: [conv] }).rows;
+  let lead = rows.find(r => r.name === 'generate_lead');
+  assert.equal(lead.state, 'Con errores');
+  assert.match(lead.notes[0], /sin que se enviara el formulario \(en \/contratacion\/paso-1\)/);
+  assert.equal(rows.find(r => r.name === 'select_item').state, 'No detectado');
+
+  // Sin hits: queda No verificable y muestra lo configurado en GTM.
+  lead = evaluate({ ...base, hits: [] }).rows.find(r => r.name === 'generate_lead');
+  assert.equal(lead.state, 'No verificable');
+  assert.match(lead.notes.join(' '), /form_submit_venta/);
+
+  // Con prueba autorizada: solo cuenta lo que llegó después de empezarla.
+  const covered = new Set([...base.covered, 'submit']);
+  lead = evaluate({ ...base, covered, testSince: 50, hits: [{ ...conv, ts: 200 }] }).rows.find(r => r.name === 'generate_lead');
+  assert.equal(lead.state, 'Correcto');
+  assert.match(lead.notes.join(' '), /Se mide como form_submit_venta/);
+});
+
+test('compra de prueba: purchase con transaction_id', () => {
+  const purchase = { name: 'purchase', currency: 'ARS', value: 1000, transaction_id: 'T1', items: [{ item_id: '1' }], measurementId: 'G-1', page: '/gracias', ts: 10 };
+  const row = evaluate({ hits: [purchase], covered: new Set(['purchase']), testSince: 5 }).rows.find(r => r.name === 'purchase');
+  assert.equal(row.state, 'Correcto');
+  const sinId = evaluate({ hits: [{ ...purchase, transaction_id: undefined }], covered: new Set(['purchase']) }).rows.find(r => r.name === 'purchase');
+  assert.equal(sinId.state, 'Parcial');
+});

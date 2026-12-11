@@ -41,6 +41,11 @@ export async function runJourney(tabId, api) {
   const step = (id, message) => api.setJourney(tabId, { running: true, currentStep: id, message });
   const ok = (id, note) => { api.markStep(tabId, id, 'ok', note); api.addLog(tabId, `✔ ${note}`); };
   const fail = (id, note) => { api.markStep(tabId, id, 'fail', note); api.addLog(tabId, `✖ ${note}`); };
+  // ¿Llegó a GA4 o al dataLayer alguno de estos eventos desde ts?
+  const hitSince = (ts, names) => {
+    const cur = api.getSession(tabId);
+    return !!cur && [...cur.hits, ...cur.dl].some(h => names.includes(h.name) && (h.ts || 0) >= ts - 500);
+  };
 
   try {
     if (!origin || !/^https?:/.test(origin)) throw new Error('abrí la tienda en esta pestaña antes de empezar');
@@ -52,62 +57,129 @@ export async function runJourney(tabId, api) {
     ok('home', 'Home abierta.');
     check();
 
-    const home = await inPage(tabId, 'scan');
+    let home = await inPage(tabId, 'scan');
+    let gateDone = null;
+    // Sitios que piden localidad antes de mostrar algo (ej.: servicios por zona).
+    if (home && !home.shop && !home.leads) {
+      const u = await currentUrl(tabId);
+      gateDone = await inPage(tabId, 'gate');
+      if (gateDone?.ok) {
+        await waitForLoad(tabId, { fromUrl: u, settle: 3000 });
+        home = await inPage(tabId, 'scan');
+      }
+    }
     const platform = home?.platform || '';
     if (platform) api.setJourney(tabId, { platform });
+    let profile = api.getSession(tabId)?.profile;
+    if (!profile) {
+      profile = home?.profile || 'ecommerce';
+      api.setProfile(tabId, profile, true);
+    }
+    if (profile === 'leads') {
+      await runLeads(tabId, api, { origin, check, step, ok, fail, hitSince, gateDone });
+      api.setJourney(tabId, { running: false, currentStep: '', message: 'Recorrido terminado. El formulario quedó abierto sin enviar.' });
+      return;
+    }
+
+    // Banner de promoción (select_promotion). Después se vuelve a la home.
+    step('promo', 'Tocando un banner de la home…');
+    let url = await currentUrl(tabId);
+    const promo = await inPage(tabId, 'clickBanner');
+    if (promo?.ok) {
+      await waitForLoad(tabId, { fromUrl: url, settle: 2500 });
+      ok('promo', `Clic en un banner de la home${promo.label ? ` ("${promo.label}")` : ''}.`);
+      await chrome.tabs.update(tabId, { url: origin + '/' });
+      await waitForLoad(tabId, { settle: 2000 });
+    } else api.markStep(tabId, 'promo', 'skip', 'No encontré banners con link en la home.');
+    check();
 
     // 2. Búsqueda
     step('search', 'Probando el buscador…');
-    let url = await currentUrl(tabId);
+    url = await currentUrl(tabId);
     const searched = await inPage(tabId, 'search', home?.searchTerm || 'a');
+    let searchGrid = null, searchUrl = '';
     if (searched?.ok) {
       await waitForLoad(tabId, { fromUrl: url });
+      searchUrl = await currentUrl(tabId);
+      searchGrid = await inPage(tabId, 'countProducts');
       ok('search', `Búsqueda de "${searched.term}".`);
     } else fail('search', 'No encontré el buscador. Probalo a mano si el sitio tiene uno.');
     check();
 
-    // 3. Categoría
-    step('listing', 'Entrando a una categoría…');
+    // 3. Categoría: solo vale si es un listado con productos.
+    step('listing', 'Buscando una categoría con productos…');
     if ((await currentUrl(tabId)) !== origin + '/') {
       await chrome.tabs.update(tabId, { url: origin + '/' });
       await waitForLoad(tabId, { settle: 2000 });
     }
-    url = await currentUrl(tabId);
-    const listing = await inPage(tabId, 'clickListing');
-    if (listing?.ok) {
-      await waitForLoad(tabId, { fromUrl: url });
-      ok('listing', `Categoría: ${listing.label || listing.href}.`);
-    } else fail('listing', 'No encontré una categoría en el menú. Sigo desde la home.');
-    check();
-
-    // 4. Producto (con clic, para que se dispare select_item)
-    step('product', 'Abriendo un producto…');
-    url = await currentUrl(tabId);
-    let product = await inPage(tabId, 'clickProduct');
-    if (!product?.ok && listing?.ok) {
+    const candidates = (await inPage(tabId, 'listingCandidates')) || [];
+    let listing = null;
+    const skipped = [];
+    for (const [i, cand] of candidates.slice(0, 6).entries()) {
+      check();
+      url = await currentUrl(tabId);
+      // El primer intento es con clic (como un usuario); los siguientes, abriendo la dirección.
+      const clicked = i === 0 ? await inPage(tabId, 'clickHref', cand.href) : null;
+      if (!clicked?.ok) await chrome.tabs.update(tabId, { url: cand.href });
+      await waitForLoad(tabId, { fromUrl: url, settle: 2500 });
+      const grid = await inPage(tabId, 'countProducts');
+      if (grid?.count >= 2) { listing = { ...cand, count: grid.count }; break; }
+      skipped.push(cand.label || cand.href);
+    }
+    if (!listing && searched?.ok && searchGrid?.count >= 2) {
+      await chrome.tabs.update(tabId, { url: searchUrl });
+      await waitForLoad(tabId, { settle: 2500 });
+      listing = { label: `resultados de búsqueda (${searchGrid.count} productos)`, search: true };
+    }
+    if (listing) {
+      const extra = skipped.length ? ` Descarté por no tener productos: ${skipped.join(', ')}.` : '';
+      if (listing.search) fail('listing', `No encontré una categoría con productos; sigo desde los resultados de búsqueda.${extra}`);
+      else ok('listing', `Categoría: ${listing.label || listing.href} (${listing.count} productos).${extra}`);
+    } else {
+      fail('listing', 'No encontré una categoría con productos. Entrá a una a mano.');
       await chrome.tabs.update(tabId, { url: origin + '/' });
       await waitForLoad(tabId, { settle: 2000 });
-      url = await currentUrl(tabId);
-      product = await inPage(tabId, 'clickProduct');
     }
+    check();
+
+    // 4. Producto (con clic desde el listado, para que se dispare select_item)
+    step('product', 'Abriendo un producto…');
+    url = await currentUrl(tabId);
+    const product = await inPage(tabId, 'clickProduct');
     if (!product?.ok) {
       fail('product', 'No encontré un producto para abrir. Abrí uno a mano y seguí desde ahí.');
       throw new Error('falta un producto para seguir');
     }
     await waitForLoad(tabId, { fromUrl: url });
+    const detail = await inPage(tabId, 'productPage');
+    if (!detail?.ok && !hitSince(product.ts, ['view_item'])) {
+      fail('product', `Abrí "${product.label}", pero no parece una página de producto (no tiene botón de compra).`);
+      throw new Error('no se llegó a una página de producto');
+    }
     ok('product', `Producto: ${product.label || product.href}.`);
     check();
 
-    // 5. Agregar al carrito
+    // 5. Agregar al carrito: se confirma con el evento, el contador o el carrito abierto.
     step('add_to_cart', 'Agregando al carrito…');
     url = await currentUrl(tabId);
+    const before = await inPage(tabId, 'cartState');
+    const chosen = await inPage(tabId, 'chooseVariants');
+    if (chosen?.variants) await sleep(1500);
+    const clickTs = Date.now();
     const added = await inPage(tabId, 'addToCart');
     if (!added?.ok) {
       fail('add_to_cart', added?.reason || 'No encontré el botón para agregar al carrito. Agregalo a mano.');
       throw new Error('no se pudo agregar al carrito');
     }
     await waitForLoad(tabId, { fromUrl: url, settle: 4000 });
-    ok('add_to_cart', `Clic en "${added.label}"${added.variants ? ` (con ${added.variants} variante/s elegida/s)` : ''}.`);
+    const after = await inPage(tabId, 'cartState');
+    const cartChanged = after && before && (after.count !== before.count || (after.drawer && !before.drawer));
+    const cartRequest = (api.getSession(tabId)?.cartRequests || []).some(ts => ts >= clickTs - 500);
+    if (!cartChanged && !cartRequest && !hitSince(clickTs, ['add_to_cart']) && !/cart|carrito|checkout/i.test(await currentUrl(tabId))) {
+      fail('add_to_cart', `Toqué "${added.label}", pero no pude confirmar que el producto se agregó. Agregalo a mano.`);
+      throw new Error('no se confirmó el agregado al carrito');
+    }
+    ok('add_to_cart', `Clic en "${added.label}"${chosen?.variants ? ` (con ${chosen.variants} variante/s elegida/s)` : ''}.`);
     check();
 
     // 6. Carrito
@@ -123,6 +195,7 @@ export async function runJourney(tabId, api) {
     // 7. Inicio del checkout
     step('checkout', 'Iniciando el checkout (sin comprar)…');
     url = await currentUrl(tabId);
+    const checkoutTs = Date.now();
     let started = await inPage(tabId, 'beginCheckout');
     if (!started?.ok) {
       // El carrito lateral puede tardar en abrir: se intenta una vez más.
@@ -131,14 +204,107 @@ export async function runJourney(tabId, api) {
     }
     if (started?.ok) {
       await waitForLoad(tabId, { fromUrl: url, settle: 5000 });
-      ok('checkout', `Clic en "${started.label}". No se completó ningún dato.`);
+      const now = await currentUrl(tabId);
+      if (now !== url || hitSince(checkoutTs, ['begin_checkout'])) ok('checkout', `Clic en "${started.label}". No se completó ningún dato.`);
+      else fail('checkout', `Toqué "${started.label}", pero no se abrió el checkout. Probalo a mano, sin completar datos.`);
     } else fail('checkout', 'No encontré el botón para iniciar la compra. Tocalo a mano, sin completar datos.');
+    check();
+
+    // 8. Quitar del carrito (remove_from_cart). Va al final para no vaciar el carrito antes del checkout.
+    step('remove', 'Quitando el producto del carrito…');
+    await chrome.tabs.update(tabId, { url: cart?.navigates && cart.href ? cart.href : origin + '/' });
+    await waitForLoad(tabId, { settle: 2500 });
+    if (!cart?.navigates) { await inPage(tabId, 'openCart'); await sleep(2500); }
+    const beforeRemove = await inPage(tabId, 'cartState');
+    const removeTs = Date.now();
+    url = await currentUrl(tabId);
+    const removed = await inPage(tabId, 'removeItem');
+    if (removed?.ok) {
+      await waitForLoad(tabId, { fromUrl: url, settle: 3500 });
+      const afterRemove = await inPage(tabId, 'cartState');
+      const confirmed = hitSince(removeTs, ['remove_from_cart']) || (api.getSession(tabId)?.cartRequests || []).some(ts => ts >= removeTs - 500) || (afterRemove && beforeRemove && afterRemove.count !== beforeRemove.count);
+      if (confirmed) ok('remove', 'Producto quitado del carrito.');
+      else fail('remove', 'Toqué quitar, pero no pude confirmar que se quitó. Probalo a mano.');
+    } else fail('remove', 'No encontré el botón para quitar el producto. Probalo a mano.');
 
     api.setJourney(tabId, { running: false, currentStep: '', message: 'Recorrido terminado. Revisá los pasos opcionales si querés sumar más eventos.' });
   } catch (error) {
     api.setJourney(tabId, { running: false, currentStep: '', message: `Recorrido detenido: ${error.message}. Podés seguir a mano: los eventos se siguen registrando.` });
   } finally {
     running.delete(tabId);
+  }
+}
+
+// Recorrido para sitios de leads y contratación: localidad, planes, clic en contratar y
+// formulario abierto. Nunca envía el formulario; solo escribe en un campo si se habilitó.
+async function runLeads(tabId, api, { check, step, ok, fail, hitSince, gateDone }) {
+  let url;
+  // Localidad o zona, si el sitio la pide.
+  step('gate', 'Revisando si pide localidad…');
+  url = await currentUrl(tabId);
+  const gate = gateDone?.ok ? gateDone : await inPage(tabId, 'gate');
+  if (gateDone?.ok) ok('gate', `Localidad elegida: ${gate.label}.`);
+  else if (gate?.ok) {
+    await waitForLoad(tabId, { fromUrl: url, settle: 3000 });
+    ok('gate', `Localidad elegida: ${gate.label}.`);
+  } else api.markStep(tabId, 'gate', 'skip', 'El sitio no pidió elegir localidad.');
+  check();
+
+  // Planes: la página actual si ya muestra planes con precio; si no, una del menú.
+  step('plans', 'Buscando los planes…');
+  let scan = await inPage(tabId, 'leadScan');
+  if (!(scan?.ctas >= 2 && scan?.prices >= 2)) {
+    const candidates = (await inPage(tabId, 'planCandidates')) || [];
+    for (const cand of candidates) {
+      check();
+      url = await currentUrl(tabId);
+      await chrome.tabs.update(tabId, { url: cand.href });
+      await waitForLoad(tabId, { fromUrl: url, settle: 2500 });
+      scan = await inPage(tabId, 'leadScan');
+      if (scan?.ctas >= 1 && scan?.prices >= 1) break;
+    }
+  }
+  if (scan?.ctas >= 1) ok('plans', `Planes en ${new URL(await currentUrl(tabId)).pathname} (${scan.ctas} botones para contratar).`);
+  else { fail('plans', 'No encontré una página con planes y botones para contratar. Abrila a mano.'); throw new Error('faltan los planes'); }
+  check();
+
+  // WhatsApp o teléfono: se toca el botón pero se frena la apertura de la conversación.
+  step('contact', 'Tocando el botón de WhatsApp o teléfono…');
+  const beforeContact = await currentUrl(tabId);
+  const contact = await inPage(tabId, 'clickContact');
+  await sleep(2500);
+  // Si el sitio igual navegó a WhatsApp, se vuelve a la página de planes.
+  if (new URL(await currentUrl(tabId)).host !== new URL(beforeContact).host) {
+    await chrome.tabs.update(tabId, { url: beforeContact });
+    await waitForLoad(tabId, { settle: 2500 });
+  }
+  if (contact?.ok) ok('contact', `Clic en ${contact.kind} (sin abrir la conversación).`);
+  else api.markStep(tabId, 'contact', 'skip', 'No encontré botones de WhatsApp o teléfono.');
+  check();
+
+  // Clic en contratar.
+  step('cta', 'Tocando "Contratar"…');
+  url = await currentUrl(tabId);
+  const cta = await inPage(tabId, 'clickCta');
+  if (!cta?.ok) { fail('cta', 'No encontré el botón para contratar. Tocalo a mano.'); throw new Error('falta el botón para contratar'); }
+  await waitForLoad(tabId, { fromUrl: url, settle: 3500 });
+  ok('cta', `Clic en "${cta.label}".`);
+  check();
+
+  // Formulario abierto, sin enviar.
+  step('form', 'Revisando el formulario…');
+  const form = await inPage(tabId, 'formCheck');
+  if (form?.ok) ok('form', `Formulario abierto en ${new URL(await currentUrl(tabId)).host}${new URL(await currentUrl(tabId)).pathname}. No se envió.`);
+  else { fail('form', 'No encontré un formulario después del clic. Abrilo a mano.'); return; }
+
+  if (api.getSession(tabId)?.options?.typeInForms) {
+    step('form_interact', 'Escribiendo en un campo, sin enviar…');
+    const ts = Date.now();
+    let touched = await inPage(tabId, 'touchForm');
+    if (touched?.expanded) { await sleep(1200); touched = await inPage(tabId, 'touchForm', 'retry'); }
+    await sleep(3000);
+    if (touched?.ok) ok('form_interact', `${touched.choice ? 'Se eligió la opción' : 'Se escribió y borró en'} "${touched.label}". No se envió.${hitSince(ts, ['form_start']) ? '' : ' No apareció form_start.'}`);
+    else fail('form_interact', 'No encontré un campo para escribir. Probalo a mano.');
   }
 }
 
@@ -151,14 +317,16 @@ function pageAction(action, arg) {
     return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) > 0.05;
   };
   const textOf = el => (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '').replace(/\s+/g, ' ').trim();
-  const sameOrigin = a => { try { return new URL(a.href, location.href).origin === location.origin; } catch { return false; } };
+  // Mismo sitio aunque cambie el www (ej.: tienda.com y www.tienda.com).
+  const bareHost = h => h.replace(/^www\./i, '').toLowerCase();
+  const sameOrigin = a => { try { return bareHost(new URL(a.href, location.href).hostname) === bareHost(location.hostname); } catch { return false; } };
   const pathOf = a => { try { return new URL(a.href, location.href).pathname; } catch { return ''; } };
   const links = () => [...document.querySelectorAll('a[href]')].filter(a => sameOrigin(a) && !/^(#|javascript:|mailto:|tel:)/i.test(a.getAttribute('href') || ''));
   const clickLink = (a, label) => {
     a.removeAttribute('target');
     a.scrollIntoView({ block: 'center' });
     a.click();
-    return { ok: true, href: a.href, label: (label || textOf(a)).slice(0, 80) };
+    return { ok: true, href: a.href, label: (label || (a.innerText || '').split('\n').map(t => t.trim()).find(Boolean) || textOf(a)).slice(0, 80) };
   };
   const productPattern = /\/(productos?|products?|item|p)\/[^/]+|\/[^/]+\/p\/?$|-p-?\d+|\/dp\//i;
   const blockedPath = /(cart|carrito|checkout|account|cuenta|login|registr|contact|contacto|faq|ayuda|help|blog|politica|terminos|terms|privacy|wishlist|favoritos|search|buscar|como-comprar|envios|nosotros|about)/i;
@@ -172,17 +340,171 @@ function pageAction(action, arg) {
     return '';
   };
 
+  const chrome_ = 'header, nav, footer, [class*="menu" i], [class*="navbar" i], [class*="nav-" i], [role="navigation"]';
+  const inChrome = el => {
+    const c = el.closest(chrome_);
+    if (!c || c === document.body || c === document.documentElement || c.tagName === 'MAIN') return false;
+    return /^(HEADER|NAV|FOOTER)$/.test(c.tagName) || c.getBoundingClientRect().height < document.documentElement.scrollHeight * 0.6;
+  };
+  const price = /(\$|ARS|USD|R\$|€)\s?\d|\d[.,]\d{3}|\d[.,]\d{2}\b/;
+  const cardOf = a => a.closest('[class*="product" i], [class*="item" i], [class*="card" i], [data-product-id], [data-product], li, article');
+  // Links a productos dentro del contenido (nunca del menú, encabezado o pie).
   const productLinks = () => {
-    const all = links().filter(a => !blockedPath.test(pathOf(a)) && visible(a));
+    const all = links().filter(a => !blockedPath.test(pathOf(a)) && visible(a) && !inChrome(a));
     const byPattern = all.filter(a => productPattern.test(pathOf(a)));
     if (byPattern.length) return byPattern;
-    return all.filter(a => a.closest('[class*="product" i], [class*="item-" i], [data-product-id], [data-product]') && pathOf(a).length > 1);
+    // Sin patrón de URL conocido: links dentro de una tarjeta que muestra un precio.
+    return all.filter(a => {
+      const card = cardOf(a);
+      return card && card !== document.body && pathOf(a).length > 1 && price.test(card.innerText || '') && (card.innerText || '').length < 600;
+    });
   };
+  const inGrid = el => !!el.closest('[class*="quickshop" i], [class*="quick-shop" i], [class*="quickview" i], .js-item-product, [class*="grid-item" i], [class*="product-item" i], [class*="item-product" i]');
+  const addSelectors = [
+    '.js-addtocart:not(.js-addtocart-placeholder):not([disabled])', 'input.js-addtocart', 'button[name="add"]',
+    'form[action*="/cart/add"] [type="submit"]', '.single_add_to_cart_button', '#product-addtocart-button',
+    '[data-testid*="add-to-cart" i]', '[id*="add-to-cart" i]', '[id*="addtocart" i]', '[class*="add-to-cart" i]',
+    '[class*="addtocart" i]', '[class*="AddToCart"]', '.buy-button', '[class*="buy-button" i]'
+  ];
+  const addText = /(agregar|añadir|sumar)\s*(al|a la|a mi)?\s*(carrito|bolsa|compra)|^comprar( ahora)?$|add to (cart|bag)|^buy now$/i;
+  const clickable = el => el.closest('button, a, input[type="submit"], input[type="button"], [role="button"]') || el;
+  // Botón de compra de la ficha de producto (no el de compra rápida de un listado).
+  const findAddButton = () => {
+    for (const sel of addSelectors) {
+      const el = [...document.querySelectorAll(sel)].map(clickable).find(e => visible(e) && !e.disabled && !inGrid(e));
+      if (el) return el;
+    }
+    return [...document.querySelectorAll('button, input[type="submit"], input[type="button"], a, [role="button"]')]
+      .find(e => visible(e) && !e.disabled && !inGrid(e) && !inChrome(e) && addText.test(textOf(e))) || null;
+  };
+
+  // --- Sitios de leads y contratación ---
+  const ctaText = /contrat|lo quiero|^quiero|solicit|cotiz|suscrib|asesor|inscrib|reserv|^comenz|^empez|pedir|adquir|me interesa/i;
+  const ctaLinks = () => [...document.querySelectorAll('a[href], button, [role="button"], input[type="submit"], input[type="button"]')]
+    .filter(e => visible(e) && !inChrome(e) && ctaText.test(textOf(e)) && !/javascript:void|^#$/.test(e.getAttribute?.('href') || 'x'));
+  const leadFields = () => [...document.querySelectorAll('input, select, textarea')]
+    .filter(e => visible(e) && !/^(hidden|submit|button|search|checkbox|radio|image|reset)$/i.test(e.type || '') && !e.closest('[role="search"], form[action*="search" i], form[action*="busca" i]'));
+
+  if (action === 'gate') {
+    const gateWords = /localidad|ciudad|provincia|zona|regi[oó]n|sucursal|ubicaci[oó]n|pa[ií]s/i;
+    const select = [...document.querySelectorAll('select')].find(sel => visible(sel) && (gateWords.test(sel.name + sel.id + (sel.options[0]?.text || '')) || gateWords.test(sel.closest('form, [class*="modal" i], div')?.innerText || '')));
+    if (!select) return { ok: false };
+    const option = [...select.options].find(o => o.value && !o.disabled && !/elij|seleccion|eleg/i.test(o.text));
+    if (!option) return { ok: false };
+    select.value = option.value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    const box = select.closest('form, [class*="modal" i]') || select.parentElement?.parentElement || document;
+    const go = [...box.querySelectorAll('button, input[type="submit"], a')].find(e => visible(e) && /eleg|confirm|continu|aceptar|^ir$|ingresar|ver/i.test(textOf(e)));
+    if (go) go.click(); else if (select.form) select.form.requestSubmit?.();
+    return { ok: true, label: option.text.trim().slice(0, 60), navigates: true };
+  }
+
+  if (action === 'leadScan') {
+    const ctas = ctaLinks();
+    const prices = (document.body.innerText.match(/\$\s?\d{1,3}([.,]\d{3})+/g) || []).length;
+    return { ctas: ctas.length, prices, fields: leadFields().length, host: location.host };
+  }
+
+  if (action === 'planCandidates') {
+    const words = /plan|pack|servicio|fibra|internet|tv|m[oó]vil|precio|tarifa|curso|carrera|producto|soluci/i;
+    const all = links().filter(a => {
+      const p = pathOf(a);
+      return p.length > 1 && !blockedPath.test(p) && !/novedad|noticia|blog|ayuda|baja/i.test(p);
+    });
+    const nav = all.filter(inChrome);
+    const ordered = [...nav.filter(a => words.test(textOf(a) + pathOf(a))), ...nav, ...all.filter(a => words.test(textOf(a)))];
+    const seen = new Set();
+    return ordered.map(a => ({ href: a.href.split('#')[0], label: (textOf(a) || pathOf(a)).slice(0, 60) }))
+      .filter(c => !seen.has(c.href) && seen.add(c.href)).slice(0, 6);
+  }
+
+  if (action === 'clickCta') {
+    const ctas = ctaLinks();
+    // Se prefiere un botón que lleve a un formulario de contratación.
+    const formHref = e => /contrat|form|solicit|alta/i.test(e.getAttribute?.('href') || '');
+    const pick = ctas.find(e => formHref(e) && e.tagName === 'A' && sameOrigin(e)) || ctas.find(formHref) || ctas[0];
+    if (!pick) return { ok: false };
+    if (pick.tagName === 'A') pick.removeAttribute('target');
+    pick.scrollIntoView({ block: 'center' });
+    pick.click();
+    return { ok: true, label: textOf(pick).slice(0, 60), href: pick.href || '' };
+  }
+
+  if (action === 'formCheck') {
+    const fields = leadFields();
+    const next = [...document.querySelectorAll('button, input[type="submit"], a')].some(e => visible(e) && /siguiente|continuar|enviar|confirmar/i.test(textOf(e)));
+    const choices = [...document.querySelectorAll('input[type="radio"], input[type="checkbox"], label')].some(visible);
+    const formPage = /contrat|formulario|datos|alta|solicitud|inscrip/i.test(document.title + location.pathname);
+    // Formularios por pasos: los campos de los pasos siguientes existen pero están ocultos.
+    const allFields = [...document.querySelectorAll('input, select, textarea')].filter(e => !/^(hidden|submit|button|search|image|reset)$/i.test(e.type || '') && !/recaptcha/i.test(e.name || e.id || '')).length;
+    return { ok: fields.length >= 2 || (fields.length >= 1 && next) || allFields >= 3 || (formPage && (next || choices || fields.length > 0)), fields: Math.max(fields.length, allFields) };
+  }
+
+  if (action === 'touchForm') {
+    // Escribe y borra en el primer campo de texto, sin enviar, para que se dispare form_start.
+    const input = leadFields().find(e => e.tagName === 'INPUT' && /^(text|email|tel|number|)$/i.test(e.type));
+    if (!input) {
+      // Primer paso con opciones (ej.: "Quiero un número nuevo"): se elige la primera, sin avanzar.
+      const choice = [...document.querySelectorAll('input[type="radio"], input[type="checkbox"]')].find(e => !e.disabled && (visible(e) || (e.labels?.[0] && visible(e.labels[0]))));
+      if (!choice) {
+        // Opciones en acordeón que muestran los campos al abrirse: se abre la primera.
+        const toggles = [...document.querySelectorAll('[data-toggle="collapse"], [data-bs-toggle="collapse"], [aria-expanded="false"]')]
+          .filter(e => visible(e) && !inChrome(e) && textOf(e).length > 2);
+        const toggle = toggles.find(e => /^(A|BUTTON)$/.test(e.tagName)) || toggles[0];
+        if (toggle && !arg) { toggle.click(); return { ok: false, expanded: true }; }
+        return { ok: false };
+      }
+      (visible(choice) ? choice : choice.labels[0]).click();
+      return { ok: true, label: textOf(choice.labels?.[0] || choice) || 'opción', choice: true };
+    }
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    input.focus();
+    input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    setter.call(input, 'a');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    setter.call(input, '');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.blur();
+    return { ok: true, label: input.name || input.id || input.placeholder || 'campo' };
+  }
+
+  if (action === 'clickBanner') {
+    const zone = '[class*="banner" i], [class*="slider" i], [class*="carousel" i], [class*="swiper" i], [class*="hero" i], [class*="slide" i], [class*="promo" i]';
+    const a = links().find(l => visible(l) && !inChrome(l) && l.closest(zone) && pathOf(l).length > 1 && !blockedPath.test(pathOf(l)));
+    if (!a) return { ok: false };
+    return clickLink(a, textOf(a) || a.querySelector('img')?.alt || '');
+  }
+
+  if (action === 'removeItem') {
+    const re = /^(eliminar|quitar|borrar|remover|remove|delete|×|x|✕)$/i;
+    const el = [...document.querySelectorAll('button, a, [role="button"], input[type="button"], [class*="remove" i], [class*="delete" i], [class*="eliminar" i]')]
+      .filter(e => visible(e) && !inChrome(e) || (visible(e) && e.closest('[class*="cart" i], [class*="carrito" i]')))
+      .find(e => re.test(textOf(e)) || /remove|delete|eliminar|quitar|trash/i.test((e.className || '') + (e.getAttribute('aria-label') || '') + (e.getAttribute('title') || '')));
+    if (!el) return { ok: false };
+    clickable(el).click();
+    return { ok: true };
+  }
+
+  if (action === 'clickContact') {
+    const a = [...document.querySelectorAll('a[href]')].find(l => visible(l) && /wa\.me|whatsapp|^tel:/i.test(l.getAttribute('href') || ''));
+    if (!a) return { ok: false };
+    // GTM y la medición mejorada escuchan en document; acá se frena la navegación después.
+    const stop = e => { e.preventDefault(); window.removeEventListener('click', stop); };
+    window.addEventListener('click', stop);
+    a.removeAttribute('target');
+    a.click();
+    setTimeout(() => window.removeEventListener('click', stop), 1000);
+    return { ok: true, kind: /^tel:/i.test(a.getAttribute('href')) ? 'el teléfono' : 'WhatsApp' };
+  }
 
   if (action === 'scan') {
     const first = productLinks()[0];
     const words = first ? textOf(first).split(/\s+/).filter(w => /^[\p{L}]{4,}$/u.test(w)) : [];
-    return { platform: detectPlatform(), searchTerm: (words[0] || 'a').toLowerCase() };
+    const platform = detectPlatform();
+    const shop = !!platform || !!findAddButton() || productLinks().length >= 2 || links().some(a => /\/(cart|carrito)(\/|$)/i.test(pathOf(a)));
+    const leads = ctaLinks().length > 0 || leadFields().length >= 2;
+    return { platform, searchTerm: (words[0] || 'a').toLowerCase(), shop, leads, profile: !shop && leads ? 'leads' : 'ecommerce' };
   }
 
   if (action === 'search') {
@@ -202,66 +524,101 @@ function pageAction(action, arg) {
     return { ok: true, term: arg };
   }
 
-  if (action === 'clickListing') {
+  if (action === 'listingCandidates') {
+    const content = /(credito|financ|sucursal|locales|tiendas-fisicas|novedad|noticia|prensa|trabaja|empleo|garantia|cambios|devoluc|preguntas|mayorista|franquicia|blog|lookbook)/i;
     const all = links().filter(a => {
       const p = pathOf(a);
-      return p.length > 1 && !blockedPath.test(p) && !productPattern.test(p);
+      return p.length > 1 && !blockedPath.test(p) && !content.test(p) && !productPattern.test(p);
     });
-    const known = /\/(categorias?|category|categories|collections|coleccion|catalogo|catalog|shop|tienda|productos)(\/|$)/i;
-    const inNav = all.filter(a => a.closest('header, nav, [class*="menu" i], [class*="nav" i]'));
-    const pick = all.find(a => known.test(pathOf(a)) && visible(a)) || inNav.find(visible) || all.find(a => known.test(pathOf(a))) || inNav[0];
-    if (!pick) return { ok: false };
-    return clickLink(pick);
+    const known = /\/(categorias?|category|categories|collections|coleccion|catalogo|catalog|shop|tienda|productos|ofertas|sale|outlet|novedades)(\/|$)/i;
+    const inNav = all.filter(inChrome);
+    const score = a => (known.test(pathOf(a)) ? 3 : 0) + (pathOf(a).split('/').filter(Boolean).length >= 2 ? 2 : 0) + (visible(a) ? 1 : 0);
+    const ordered = [...inNav, ...all.filter(a => !inNav.includes(a))].sort((x, y) => score(y) - score(x));
+    const seen = new Set();
+    const out = [];
+    for (const a of ordered) {
+      const href = a.href.split('#')[0];
+      if (seen.has(href)) continue;
+      seen.add(href);
+      out.push({ href, label: (textOf(a) || pathOf(a)).slice(0, 60) });
+    }
+    return out.slice(0, 10);
+  }
+
+  if (action === 'clickHref') {
+    const a = links().find(l => l.href.split('#')[0] === arg && visible(l));
+    return a ? clickLink(a) : { ok: false };
+  }
+
+  if (action === 'countProducts') {
+    const hrefs = new Set(productLinks().map(a => a.href.split('#')[0]));
+    return { count: hrefs.size };
+  }
+
+  if (action === 'productPage') {
+    return { ok: !!findAddButton() || (productPattern.test(location.pathname) && !!document.querySelector('form')) };
+  }
+
+  if (action === 'cartState') {
+    const counter = [...document.querySelectorAll('.js-cart-widget-amount, [class*="cart-count" i], [class*="cart-qty" i], [class*="cart-quantity" i], [class*="cart-amount" i], [data-cart-count], [class*="cart" i] [class*="badge" i], [class*="cart" i] [class*="count" i]')]
+      .map(e => (e.innerText || e.getAttribute('data-cart-count') || '').trim()).filter(t => /^\(?\d{1,3}\)?$/.test(t)).join('|');
+    const drawer = [...document.querySelectorAll('[class*="cart" i], [class*="carrito" i], [id*="cart" i], [class*="minicart" i]')]
+      .some(el => visible(el) && el.getBoundingClientRect().width > 220 && /total|subtotal|iniciar compra|finalizar/i.test(el.innerText || ''));
+    return { count: counter, drawer };
   }
 
   if (action === 'clickProduct') {
     const candidates = productLinks();
     if (!candidates.length) return { ok: false };
-    return clickLink(candidates[0]);
+    return { ...clickLink(candidates[0]), ts: Date.now() };
   }
 
-  if (action === 'addToCart') {
-    // Elegir variantes si hay selectores sin valor.
+  if (action === 'chooseVariants') {
     let variants = 0;
+    // Selectores desplegables sin valor.
     for (const sel of document.querySelectorAll('form select, [class*="variant" i] select, select[name*="variation" i], select[name*="option" i]')) {
-      if (!visible(sel) && !sel.closest('form')) continue;
+      if ((!visible(sel) && !sel.closest('form')) || inGrid(sel)) continue;
       const usable = [...sel.options].filter(o => o.value && !o.disabled && !/agotad|sin stock|sold out/i.test(o.text));
       if (!sel.value && usable.length) { sel.value = usable[0].value; sel.dispatchEvent(new Event('change', { bubbles: true })); variants++; }
     }
-    const groups = new Set([...document.querySelectorAll('input[type="radio"]')].map(r => r.name).filter(Boolean));
+    // Botones de radio (Shopify y otros).
+    const groups = new Set([...document.querySelectorAll('input[type="radio"]')].filter(r => !inGrid(r) && !inChrome(r)).map(r => r.name).filter(Boolean));
     for (const name of groups) {
       const radios = [...document.querySelectorAll(`input[type="radio"][name="${CSS.escape(name)}"]`)];
       if (radios.some(r => r.checked)) continue;
       const free = radios.find(r => !r.disabled);
       if (free) { (free.labels?.[0] || free).click(); variants++; }
     }
-    const selectors = [
-      '.js-addtocart:not(.js-addtocart-placeholder):not([disabled])', 'input.js-addtocart', 'button[name="add"]',
-      'form[action*="/cart/add"] [type="submit"]', '.single_add_to_cart_button', '#product-addtocart-button',
-      '[data-testid*="add-to-cart" i]', '[id*="add-to-cart" i]', '[id*="addtocart" i]', '[class*="add-to-cart" i]',
-      '[class*="addtocart" i]', '[class*="AddToCart"]', '.buy-button', '[class*="buy-button" i]'
-    ];
-    const clickable = el => el.closest('button, a, input[type="submit"], input[type="button"], [role="button"]') || el;
-    let button = null;
-    for (const sel of selectors) {
-      button = [...document.querySelectorAll(sel)].map(clickable).find(el => visible(el) && !el.disabled);
-      if (button) break;
+    // Botones de talle/color (Tiendanube, VTEX y temas a medida): si ningún botón del grupo está elegido, se elige el primero con stock.
+    const unavailable = /no-stock|nostock|disabled|unavailable|agotad|sold|sin-stock/i;
+    const isSelected = e => /(^|\s|-)(selected|active|is-active|checked|is-selected)(\s|$)/i.test(e.className || '') || e.getAttribute('aria-checked') === 'true' || e.getAttribute('aria-pressed') === 'true';
+    const groupEls = [...document.querySelectorAll('.js-product-variants-group, [class*="variants-group" i], [class*="variant-group" i], [class*="skuSelectorSubcontainer" i], [class*="option-group" i], [class*="swatches" i]')]
+      .filter(g => visible(g) && !inGrid(g) && !inChrome(g));
+    for (const g of groupEls) {
+      if ([...g.querySelectorAll('select, input[type="radio"]')].some(visible)) continue;
+      let options = [...g.querySelectorAll('a, button, [role="radio"], [class*="skuSelectorItem" i], [class*="swatch" i]')]
+        .filter(o => visible(o) && o.parentElement && !o.closest('[class*="variants-group" i] [class*="variants-group" i]'));
+      const typed = options.filter(o => /variant|sku|swatch|option|size|talle/i.test(o.className || ''));
+      if (typed.length) options = typed;
+      if (!options.length || options.some(isSelected)) continue;
+      const pick = options.find(o => !o.disabled && o.getAttribute('aria-disabled') !== 'true' && !unavailable.test(o.className || ''));
+      if (pick) { pick.click(); variants++; }
     }
-    if (!button) {
-      const re = /(agregar|añadir|sumar)\s*(al|a la|a mi)?\s*(carrito|bolsa|compra)|^comprar( ahora)?$|add to (cart|bag)|^buy now$/i;
-      button = [...document.querySelectorAll('button, input[type="submit"], input[type="button"], a, [role="button"]')]
-        .find(el => visible(el) && !el.disabled && re.test(textOf(el)));
-    }
+    return { variants };
+  }
+
+  if (action === 'addToCart') {
+    const button = findAddButton();
     if (!button) return { ok: false };
     if (/agotad|sin stock|sold out/i.test(textOf(button))) return { ok: false, reason: 'El producto está sin stock. Elegí otro producto y agregalo a mano.' };
     button.scrollIntoView({ block: 'center' });
     button.click();
-    return { ok: true, label: textOf(button).slice(0, 60) || 'Agregar al carrito', variants };
+    return { ok: true, label: textOf(button).slice(0, 60) || 'Agregar al carrito' };
   }
 
   if (action === 'openCart') {
     const cartLink = links().find(a => /\/(cart|carrito|bolsa)(\/|$)|\/checkout\/?#\/cart/i.test(pathOf(a) + new URL(a.href).hash) && visible(a));
-    if (cartLink) { const r = clickLink(cartLink, 'Carrito'); return { ...r, navigates: true, note: 'Página del carrito abierta.' }; }
+    if (cartLink) { const r = clickLink(cartLink, 'Carrito'); return { ...r, href: cartLink.href, navigates: true, note: 'Página del carrito abierta.' }; }
     const drawerOpen = [...document.querySelectorAll('[class*="cart" i], [class*="carrito" i], [id*="cart" i]')]
       .some(el => visible(el) && el.getBoundingClientRect().width > 220 && /total|subtotal|iniciar compra|finalizar/i.test(el.innerText || ''));
     if (drawerOpen) return { ok: true, navigates: false, note: 'El carrito lateral quedó abierto después de agregar.' };

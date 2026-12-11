@@ -22,9 +22,16 @@
       <h2>Cómo se usa</h2>
       <ol class="list">
         <li>Abrí la tienda en esta pestaña.</li>
-        <li>Tocá <b>Recorrido automático</b>. La extensión navega la tienda, agrega un producto al carrito y llega al inicio del checkout. <b>No compra ni completa datos.</b></li>
+        <li>Tocá <b>Recorrido automático</b>. En una tienda, navega, agrega un producto al carrito y llega al inicio del checkout. En un sitio de contratación, elige localidad, mira los planes y abre el formulario. <b>No compra ni envía formularios.</b></li>
         <li>Si algún paso no se puede hacer solo, te lo pide y lo hacés vos. Los eventos se registran igual.</li>
       </ol>
+      <label class="field">Tipo de sitio
+        <select id="intro-profile">
+          <option value="">Detectar automáticamente</option>
+          <option value="ecommerce">E-commerce (carrito y checkout)</option>
+          <option value="leads">Leads y contratación (formularios)</option>
+        </select>
+      </label>
       <div class="actions">
         <button id="btn-auto" class="accent">Recorrido automático</button>
         <button id="btn-manual" class="secondary">Recorrer a mano</button>
@@ -42,12 +49,33 @@
             <button id="btn-stop" class="secondary" hidden>Frenar</button>
           </div>
         </div>
+        <div class="profile-row">
+          <label class="field">Tipo de sitio
+            <select id="profile">
+              <option value="ecommerce">E-commerce (carrito y checkout)</option>
+              <option value="leads">Leads y contratación (formularios)</option>
+            </select>
+          </label>
+          <small id="profile-note"></small>
+          <label id="type-row" class="check-row" hidden><input type="checkbox" id="type-in-forms"> Escribir en un campo del formulario (sin enviarlo) para medir form_start</label>
+        </div>
         <p id="journey-msg" class="hint"></p>
         <ul id="steps" class="steps"></ul>
         <details>
           <summary>Pasos opcionales (a mano)</summary>
           <ul id="steps-optional" class="steps"></ul>
         </details>
+      </div>
+
+      <div class="panel test-card">
+        <p class="eyebrow">PRUEBA AUTORIZADA</p>
+        <h2 id="test-title">Compra de prueba</h2>
+        <p id="test-text" class="hint">Solo con autorización del cliente. Tocá empezar, completá la compra en la pestaña y después tocá terminé. La extensión registra purchase, envío y pago con sus parámetros.</p>
+        <div class="actions">
+          <button id="btn-test-start" class="secondary">Registrar compra de prueba</button>
+          <button id="btn-test-finish" class="accent" hidden>Terminé la prueba</button>
+          <button id="btn-test-cancel" class="quiet" hidden>Cancelar</button>
+        </div>
       </div>
 
       <div id="results"></div>

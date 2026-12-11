@@ -14,9 +14,14 @@ Para actualizar, reemplazar el contenido de la carpeta por el del zip nuevo y to
 ## Usar
 
 1. Abrir la tienda en una pestaña y tocar el ícono de la extensión. Se abre el panel lateral.
-2. Tocar **Recorrido automático**. La extensión abre la home, prueba el buscador, entra a una categoría, abre un producto, lo agrega al carrito, abre el carrito y toca "Iniciar compra". **No completa datos ni compra.**
+2. Tocar **Recorrido automático**. La extensión detecta el tipo de sitio (se puede cambiar en el panel):
+   - **E-commerce:** abre la home, toca un banner, prueba el buscador, entra a una categoría con productos (descarta las páginas de contenido), abre un producto, elige talle o variante, lo agrega al carrito, abre el carrito, toca "Iniciar compra" y al final quita el producto del carrito. **No completa datos ni compra.**
+   - **Leads y contratación:** elige una localidad si el sitio la pide, busca los planes, toca WhatsApp o teléfono (sin abrir la conversación), toca "Contratar" o "Lo quiero" y abre el formulario. Si se marca la opción, escribe y borra en un campo para probar form_start. **Nunca envía el formulario.**
+
+   Un paso cuenta como hecho solo si hay prueba de que pasó (por ejemplo, el carrito cambió). Si no, queda para hacerlo a mano y sus eventos salen como "No verificable", no como faltantes.
 3. Si un paso no se puede hacer solo (por ejemplo, un botón poco común), el panel lo marca y se hace a mano. Los eventos se registran igual. Con **Hecho** se marca un paso recorrido a mano.
-4. Con **Copiar resumen** se pega el resultado en la ficha del aplicativo o en Monday. **Descargar informe** genera un HTML imprimible.
+4. **Prueba autorizada:** con autorización del cliente, tocar **Registrar compra de prueba** (o **Registrar envío de prueba** en un sitio de leads), completar la compra o el formulario en la pestaña y tocar **Terminé la prueba**. Así se verifican purchase, envío, pago y la conversión del formulario.
+5. Con **Copiar resumen** se pega el resultado en la ficha del aplicativo o en Monday. **Descargar informe** genera un HTML imprimible.
 
 También se puede elegir **Recorrer a mano** para hacer todo el recorrido sin automatización.
 
@@ -24,11 +29,25 @@ El carrito de la tienda queda con el producto agregado. Conviene usar una ventan
 
 ## Qué revisa
 
+### E-commerce
+
 | Nivel | Eventos | Si faltan |
 | --- | --- | --- |
 | Críticos | view_item, add_to_cart, begin_checkout, purchase | Alerta roja |
 | Recomendados | view_item_list, select_item, view_cart, remove_from_cart, add_shipping_info, add_payment_info | Alerta naranja |
 | Buenas prácticas | search (o view_search_results), sign_up, login, add_to_wishlist, view_promotion, select_promotion | Sugerencia |
+
+### Leads y contratación
+
+| Nivel | Eventos | Si faltan |
+| --- | --- | --- |
+| Crítico | Conversión del formulario: generate_lead o un evento propio (por ejemplo, form_submit_venta) | Alerta roja |
+| Recomendados | view_item_list (planes), clic en contratar (select_item o propio), form_start | Alerta naranja |
+| Buenas prácticas | Clic a WhatsApp o teléfono, form_submit | Sugerencia |
+
+Si la conversión se dispara sin que se haya enviado el formulario (por ejemplo, al abrir la página), la marca **Con errores**, porque infla las conversiones. También avisa si el sitio sigue cargando Universal Analytics y si el recorrido pasa por varios dominios con propiedades distintas.
+
+### Validaciones
 
 En los eventos de e-commerce valida `currency`, `value` e `items`, y en purchase también `transaction_id`. Avisa si `value` no es numérico, si `currency` no es un código de 3 letras o si un evento llega duplicado o a varias propiedades.
 
@@ -54,5 +73,5 @@ La extensión solo registra mientras hay un diagnóstico abierto y solo en la pe
 ## Desarrollo
 
 - `npm test`: pruebas de los lectores de GA4, GTM y la evaluación.
-- `node test/e2e.mjs`: carga la extensión en Chromium con Playwright y corre el recorrido contra una tienda demo local (`test/demo-store/server.mjs`).
+- `node test/e2e.mjs`: carga la extensión en Chromium con Playwright y corre el recorrido contra una tienda demo local (`test/demo-store/server.mjs`). Con `--url https://sitio.com/` corre contra un sitio real y con `--type` habilita escribir en formularios.
 - `./build-zip.sh`: arma el zip para repartir en `dist/`.

@@ -18,28 +18,37 @@ function send(name, ecommerce){
 
 const item = { item_id: 'SKU-1', item_name: 'Remera demo', price: 1000, currency: 'ARS' };
 
+const itemJs = JSON.stringify(item).replace(/"/g, "'");
+const grid = '<div class="product-item"><a href="/productos/remera-demo/" onclick="send(\'select_item\',{items:[' + itemJs + ']})">Remera demo</a> <span>$1.000</span> <button class="js-quickshop">COMPRAR</button></div>' +
+    '<div class="product-item"><a href="/productos/buzo-demo/">Buzo demo</a> <span>$2.000</span> <button class="js-quickshop">COMPRAR</button></div>';
+
 const page = (title, body, extra = '') => `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${title}</title>${tagScript}</head>
-<body><header><nav class="menu"><a href="/">Inicio</a> <a href="/remeras/">Remeras</a> <a href="/contacto/">Contacto</a> <a href="/carrito/">Carrito</a></nav>
+<body><header><nav class="menu"><a href="/">Inicio</a> <a href="/creditos-personales">Crédito personal</a> <a href="/novedades-marca/">Lookbook</a> <a href="/nuestra-historia/">Historia</a> <a href="/remeras/">Remeras</a> <a href="/contacto/">Contacto</a> <a href="/carrito/">Carrito</a></nav>
 <form action="/search/"><input type="search" name="q" placeholder="Buscar"></form></header>
 <main>${body}</main>
 <script>send('page_view'); ${extra}</script></body></html>`;
 
 const routes = {
-  '/': () => page('Home', '<h1>Tienda demo</h1><div class="product-item"><a href="/productos/remera-demo/">Remera demo</a></div>'),
+  '/': () => page('Home', '<div class="hero-slider"><a href="/remeras/" onclick="send(\'select_promotion\',{items:[{promotion_name:\'Verano\'}]})"><img alt="Promo verano" width="300" height="100"></a></div><h1>Tienda demo</h1><div class="product-item"><a href="/productos/remera-demo/">Remera demo</a></div>'),
   '/search/': () => page('Búsqueda', '<div class="product-item"><a href="/productos/remera-demo/">Remera demo</a></div>', "send('view_search_results')"),
-  '/remeras/': () => page('Remeras', '<div class="product-item"><a href="/productos/remera-demo/" onclick="send(\'select_item\',{items:[' + JSON.stringify(item).replace(/"/g, "'") + ']})">Remera demo</a></div>',
+  '/creditos-personales': () => page('Crédito personal', '<h1>Pedí tu crédito</h1><p>Contenido sin productos.</p>'),
+  '/nuestra-historia/': () => page('Historia', '<h1>Nuestra historia</h1>'),
+  '/novedades-marca/': () => page('Lookbook', '<h1>Lookbook</h1><p>Fotos de la temporada.</p>'),
+  '/remeras/': () => page('Remeras', grid,
     "send('view_item_list',{items:[" + JSON.stringify(item).replace(/"/g, "'") + "]})"),
   '/productos/remera-demo/': () => page('Remera demo', `<h1>Remera demo</h1><form id="product-form"><select name="variation"><option value="">Talle</option><option value="m">M</option></select>
     <input type="submit" class="js-addtocart" value="Agregar al carrito"></form>
+    <section class="related"><div class="product-item"><a href="/productos/buzo-demo/">Buzo demo</a> $2.000 <input type="submit" class="js-addtocart" value="Agregar al carrito"></div></section>
     <div id="cart-drawer" class="cart-drawer" style="display:none;width:300px;height:200px">Subtotal $1000 <a href="/checkout/start/">Iniciar compra</a></div>
     <script>document.querySelector('#product-form').addEventListener('submit', e => { e.preventDefault();
       if (!document.querySelector('select').value) { alert('Elegí un talle'); return; }
+      fetch('/cart/add', { method: 'POST', body: 'id=1' });
       send('add_to_cart', {currency:'ARS', items:[${JSON.stringify(item).replace(/"/g, "'")}]});
       document.getElementById('cart-drawer').style.display='block'; });</script>`,
     "send('view_item',{currency:'ARS',value:1000,items:[" + JSON.stringify(item).replace(/"/g, "'") + "]})"),
   '/checkout/start/': () => page('Checkout', '<h1>Checkout</h1><p>Completá tus datos</p>', "send('begin_checkout',{currency:'ARS',value:1000,items:[" + JSON.stringify(item).replace(/"/g, "'") + "]})"),
   '/contacto/': () => page('Contacto', '<p>Contacto</p>'),
-  '/carrito/': () => page('Carrito', '<p>Subtotal $1000</p><a href="/checkout/start/">Iniciar compra</a>')
+  '/carrito/': () => page('Carrito', '<div class="cart-item">Remera demo <button class="cart-remove" onclick="send(\'remove_from_cart\',{currency:\'ARS\',value:1000,items:[' + itemJs + ']}); this.parentElement.remove()">Eliminar</button></div><p>Subtotal $1000</p><a href="/checkout/start/">Iniciar compra</a>')
 };
 
 const gtmJs = `(function(){var data = {"resource": ${JSON.stringify({
@@ -66,6 +75,7 @@ export function startDemoStore(port = 0) {
       req.on('end', () => { hits.push({ url: req.url, body }); res.writeHead(204).end(); });
       return;
     }
+    if (url.pathname === '/cart/add') { res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}'); return; }
     if (url.pathname === '/gtm.js') { res.writeHead(200, { 'content-type': 'application/javascript' }).end(gtmJs); return; }
     const route = routes[url.pathname];
     if (!route) { res.writeHead(404).end('404'); return; }

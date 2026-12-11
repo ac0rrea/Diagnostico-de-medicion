@@ -55,7 +55,8 @@ function newSession(tab) {
   return {
     startedAt: Date.now(), origin, startUrl: tab.url || '',
     hits: [], dl: [], gtmIds: [], gaIds: [], gtmUrls: {}, gtm: {},
-    covered: [], steps: {}, journey: { running: false, message: '' }, log: []
+    covered: [], steps: {}, journey: { running: false, message: '' }, log: [],
+    profile: null, profileAuto: false, options: { typeInForms: false }, uaIds: [], cartRequests: []
   };
 }
 
@@ -87,6 +88,14 @@ export function setJourney(tabId, journey) {
 }
 
 export function getSession(tabId) { return sessions.get(tabId); }
+
+export function setProfile(tabId, profile, auto = false) {
+  const s = sessions.get(tabId);
+  if (!s) return;
+  s.profile = profile;
+  s.profileAuto = auto;
+  persist(tabId);
+}
 
 function addUnique(list, values) {
   let changed = false;
@@ -145,6 +154,20 @@ chrome.webRequest.onBeforeRequest.addListener(details => {
   });
 }, { urls: ['<all_urls>'] }, ['requestBody']);
 
+// Pedidos exitosos al carrito (Tiendanube /comprar/, Shopify /cart/add, VTEX orderForm, etc.):
+// sirven para confirmar que el recorrido agregó un producto aunque no haya evento.
+const CART_REQUEST = /\/(cart|carrito|comprar|orderform|checkout)(\/|\.js|\?|$)|add[-_]?to[-_]?cart|addtocart/i;
+chrome.webRequest.onCompleted.addListener(details => {
+  if (details.tabId < 0 || !['POST', 'PUT', 'PATCH'].includes(details.method) || details.statusCode >= 400) return;
+  if (!CART_REQUEST.test(details.url)) return;
+  load().then(() => {
+    const s = sessions.get(details.tabId);
+    if (!s) return;
+    s.cartRequests = [...(s.cartRequests || []), details.timeStamp || Date.now()].slice(-50);
+    persist(details.tabId);
+  });
+}, { urls: ['<all_urls>'] });
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     await load();
@@ -153,7 +176,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       const s = sessions.get(tabId);
       if (!s) return reply({ ok: false });
       if (msg.type === 'page:dl') {
-        const ev = eventFromDataLayer(msg.data.entry);
+        const entry = msg.data.entry;
+        // Configuraciones de Universal Analytics que siguen cargando (ya no reciben datos).
+        if (Array.isArray(entry) && entry[0] === 'config' && /^UA-/.test(entry[1] || '') && addUnique(s.uaIds, [entry[1]])) persist(tabId);
+        const ev = eventFromDataLayer(entry);
         if (ev) {
           ev.ts = msg.data.ts; ev.page = msg.data.url; ev.step = s.journey.currentStep || '';
           pushLimited(s.dl, ev);
@@ -195,9 +221,32 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       return reply({ ok: true });
     }
     if (msg.type === 'auto') {
-      runJourney(tabId, { addLog, markStep, setJourney, getSession }).catch(error => {
+      runJourney(tabId, { addLog, markStep, setJourney, getSession, setProfile }).catch(error => {
         setJourney(tabId, { running: false, message: `El recorrido se detuvo: ${error.message}` });
       });
+      return reply({ ok: true });
+    }
+    if (msg.type === 'test') {
+      // Compra o envío de prueba autorizado: se registra todo lo que pase hasta que termine.
+      const s = sessions.get(tabId);
+      if (!s) return reply({ ok: false });
+      if (msg.action === 'start') s.test = { active: true, since: Date.now() };
+      else if (msg.action === 'cancel') s.test = null;
+      else if (msg.action === 'finish' && s.test) {
+        s.test = { ...s.test, active: false, finishedAt: Date.now() };
+        const steps = s.profile === 'leads' ? ['form_interact', 'submit'] : ['shipping', 'payment', 'purchase'];
+        for (const id of steps) {
+          s.steps[id] = { status: 'ok', note: 'Prueba autorizada registrada por quien revisa.', ts: Date.now() };
+          if (!s.covered.includes(id)) s.covered.push(id);
+        }
+      }
+      persist(tabId);
+      return reply({ ok: true });
+    }
+    if (msg.type === 'profile') { setProfile(tabId, msg.profile, false); return reply({ ok: true }); }
+    if (msg.type === 'option') {
+      const s = sessions.get(tabId);
+      if (s) { s.options = { ...s.options, [msg.key]: msg.value }; persist(tabId); }
       return reply({ ok: true });
     }
     if (msg.type === 'stop') { stopJourney(tabId); return reply({ ok: true }); }
