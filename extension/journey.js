@@ -182,6 +182,7 @@ export async function runJourney(tabId, api) {
       throw new Error('no se llegó a una página de producto');
     }
     ok('product', `Producto: ${product.label || product.href}.`);
+    const productUrl = await currentUrl(tabId);
     check();
 
     // 5. Agregar al carrito: se confirma con el evento, el contador o el carrito abierto.
@@ -237,13 +238,26 @@ export async function runJourney(tabId, api) {
 
     // 8. Quitar del carrito (remove_from_cart). Va al final para no vaciar el carrito antes del checkout.
     step('remove', 'Quitando el producto del carrito…');
-    await chrome.tabs.update(tabId, { url: cart?.navigates && cart.href ? cart.href : origin + '/' });
-    await waitForLoad(tabId, { settle: 2500 });
-    if (!cart?.navigates) { await inPage(tabId, 'openCart'); await sleep(2500); }
+    const openCartAgain = async () => {
+      await openAndWait(tabId, cart?.navigates && cart.href ? cart.href : origin + '/', 2500);
+      if (!cart?.navigates) { await inPage(tabId, 'openCart'); await sleep(2500); }
+    };
+    await openCartAgain();
+    let removed = await inPage(tabId, 'removeItem', 'check');
+    if (!removed?.ok) {
+      // Algunas tiendas vacían el carrito al entrar al checkout: se vuelve a agregar el producto.
+      step('remove', 'El carrito quedó vacío después del checkout: vuelvo a agregar el producto…');
+      await openAndWait(tabId, productUrl, 2500);
+      const again = await inPage(tabId, 'chooseVariants');
+      if (again?.variants) await sleep(1500);
+      const readd = await inPage(tabId, 'addToCart');
+      if (readd?.ok) { await sleep(4000); api.addLog(tabId, '• Se volvió a agregar el producto para probar quitarlo.'); }
+      await openCartAgain();
+    }
     const beforeRemove = await inPage(tabId, 'cartState');
     const removeTs = Date.now();
     url = await currentUrl(tabId);
-    const removed = await inPage(tabId, 'removeItem');
+    removed = await inPage(tabId, 'removeItem');
     if (removed?.ok) {
       await waitForLoad(tabId, { fromUrl: url, settle: 3500 });
       const afterRemove = await inPage(tabId, 'cartState');
@@ -296,15 +310,15 @@ async function runLeads(tabId, api, { check, step, ok, fail, hitSince, gateDone 
   // WhatsApp o teléfono: se toca el botón pero se frena la apertura de la conversación.
   step('contact', 'Tocando el botón de WhatsApp o teléfono…');
   const beforeContact = await currentUrl(tabId);
-  const contact = await inPage(tabId, 'clickContact');
+  const contact = await inPage(tabId, 'clickContact', 'visible');
   await sleep(2500);
   // Si el sitio igual navegó a WhatsApp, se vuelve a la página de planes.
   if (new URL(await currentUrl(tabId)).host !== new URL(beforeContact).host) {
     await chrome.tabs.update(tabId, { url: beforeContact });
     await waitForLoad(tabId, { settle: 2500 });
   }
-  if (contact?.ok) ok('contact', `Clic en ${contact.kind} (sin abrir la conversación).`);
-  else api.markStep(tabId, 'contact', 'skip', 'No encontré botones de WhatsApp o teléfono.');
+  if (contact?.ok) ok('contact', `Clic en ${contact.kind} (${contact.place}${contact.hidden ? ', sin poder abrir el menú' : ''}), sin abrir la conversación.`);
+  else api.markStep(tabId, 'contact', 'pending', 'No hay WhatsApp ni teléfono en esta página: se busca en el resto del sitio.');
   check();
 
   // Clic en contratar.
@@ -354,6 +368,14 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
     if (label) t.labels.add(label);
     templates.set(key, t);
   };
+  const contacts = [];
+  const collectContacts = async page => {
+    for (const c of (await inPage(tabId, 'contactScan').catch(() => null)) || []) {
+      const same = contacts.find(x => x.href === c.href && x.place === c.place);
+      if (same) { if (!same.pages.includes(page)) same.pages.push(page); same.visible ||= c.visible; }
+      else contacts.push({ ...c, pages: [page] });
+    }
+  };
   const queue = [origin + '/'];
   const visited = new Set();
   while (queue.length && visited.size < MAX_PAGES) {
@@ -362,6 +384,7 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
     if (visited.has(page)) continue;
     visited.add(page);
     if ((await currentUrl(tabId)).split('#')[0] !== page) await openAndWait(tabId, page, 2500);
+    await collectContacts(page);
     const found = await inPage(tabId, 'formEntries');
     if (!found) continue;
     for (const e of found.entries) addEntry(e.href, e.label, page);
@@ -377,6 +400,7 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
     // Se recarga aunque ya esté abierto, para registrar lo que se dispara al abrirlo.
     await openAndWait(tabId, url, 4000);
     const map = await inPage(tabId, 'formMap').catch(() => null);
+    await collectContacts(url);
     await sleep(2500); // etiquetas que se disparan unos segundos después de cargar
     if (!map?.ok) continue;
     const cur = api.getSession(tabId);
@@ -393,6 +417,29 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
     forms.push({ ...map, walk, template: t.key, variants: t.urls.length, entryLabels: [...t.labels].slice(0, 4), events, sentToGa4, checkedAt: Date.now() });
   }
   api.setForms(tabId, forms);
+  // WhatsApp o teléfono: si no se probó en la página de planes, se prueba donde aparezca.
+  const tested = [];
+  if (contacts.length && api.getSession(tabId)?.steps?.contact?.status !== 'ok') {
+    const target = contacts.filter(c => !c.broken).sort((a, b) => (b.visible - a.visible) || (/flotante/.test(b.place) - /flotante/.test(a.place)))[0];
+    if (target) {
+      check();
+      step('contact', `Probando ${target.kind} (${target.place})…`);
+      const page = target.pages[0];
+      await openAndWait(tabId, page, 2500);
+      const ts = Date.now();
+      const r = await inPage(tabId, 'clickContact');
+      await sleep(3000);
+      if (new URL(await currentUrl(tabId)).host !== new URL(page).host) await openAndWait(tabId, page, 1500);
+      const cur = api.getSession(tabId);
+      const evs = [...new Set([...(cur?.hits || []), ...(cur?.dl || [])].filter(h => (h.ts || 0) >= ts - 200).map(h => h.name).filter(n => !/^(gtm\.|page_view$|user_engagement$|scroll$)/.test(n)))];
+      if (r?.ok) {
+        tested.push({ ...target, events: evs });
+        ok('contact', `Clic en ${r.kind} (${r.place}) en ${new URL(page).host}${new URL(page).pathname}, sin abrir la conversación.${evs.length ? ` Llegó: ${evs.join(', ')}.` : ' No llegó ningún evento.'}`);
+      }
+    }
+  }
+  if (!contacts.length && api.getSession(tabId)?.steps?.contact?.status === 'pending') api.markStep(tabId, 'contact', 'skip', 'No encontré botones de WhatsApp ni teléfono en el sitio.');
+  api.setContacts(tabId, contacts.map(c => ({ ...c, pages: c.pages.slice(0, 8) })));
   const sent = forms.filter(f => f.walk?.stop === 'submitted');
   if (sent.length) {
     const since = Math.min(...sent.map(f => f.walk.submittedAt));
@@ -853,20 +900,56 @@ function pageAction(action, arg) {
       .filter(e => visible(e) && !inChrome(e) || (visible(e) && e.closest('[class*="cart" i], [class*="carrito" i]')))
       .find(e => re.test(textOf(e)) || /remove|delete|eliminar|quitar|trash/i.test((e.className || '') + (e.getAttribute('aria-label') || '') + (e.getAttribute('title') || '')));
     if (!el) return { ok: false };
+    if (arg === 'check') return { ok: true }; // solo confirma que hay algo para quitar
     clickable(el).click();
     return { ok: true };
   }
 
+  // Botones de WhatsApp y teléfono, visibles o no (menús desplegables, ventanas emergentes, botón flotante).
+  const contactRe = /wa\.me|whatsapp|^tel:|api\.whatsapp/i;
+  const brokenPhone = a => /^\+?\d[\d\s().-]{6,}$/.test((a.getAttribute('href') || '').trim());
+  const placeOf = el => {
+    for (let x = el; x && x !== document.body; x = x.parentElement) {
+      const st = getComputedStyle(x);
+      if (st.position === 'fixed' && !x.matches('header, nav, [class*="modal" i]')) return 'botón flotante';
+      if (x.matches('[class*="modal" i], [role="dialog"]')) return 'ventana emergente';
+      if (x.matches('[class*="dropdown" i], [class*="submenu" i], [class*="mega" i]')) return 'menú desplegable';
+      if (x.matches('header, nav, [class*="header" i], [class*="topbar" i]')) return 'encabezado';
+      if (x.matches('footer, [class*="footer" i]')) return 'pie de página';
+    }
+    return 'contenido';
+  };
+  const contacts = () => [...document.querySelectorAll('a[href], [onclick*="whatsapp" i], [onclick*="wa.me" i]')]
+    .filter(e => contactRe.test(e.getAttribute('href') || e.getAttribute('onclick') || '') || (e.tagName === 'A' && brokenPhone(e)));
+
+  if (action === 'contactScan') {
+    return contacts().map(e => {
+      const href = e.getAttribute('href') || '';
+      return { kind: /^tel:/i.test(href) || brokenPhone(e) ? 'teléfono' : 'WhatsApp', href: href.slice(0, 120), text: textOf(e).slice(0, 40), visible: visible(e), place: placeOf(e), broken: brokenPhone(e) };
+    });
+  }
+
   if (action === 'clickContact') {
-    const a = [...document.querySelectorAll('a[href]')].find(l => visible(l) && /wa\.me|whatsapp|^tel:/i.test(l.getAttribute('href') || ''));
-    if (!a) return { ok: false };
+    const all = contacts().filter(e => !brokenPhone(e));
+    const rank = e => (visible(e) ? 0 : 2) + (/whats|wa\.me/i.test(e.getAttribute('href') || e.getAttribute('onclick') || '') ? 0 : 1);
+    const a = all.sort((x, y) => rank(x) - rank(y))[0];
+    if (!a || (arg === 'visible' && !visible(a))) return { ok: false };
     // GTM y la medición mejorada escuchan en document; acá se frena la navegación después.
-    const stop = e => { e.preventDefault(); window.removeEventListener('click', stop); };
+    const stop = e => e.preventDefault();
     window.addEventListener('click', stop);
+    setTimeout(() => window.removeEventListener('click', stop), 1500);
+    let hidden = !visible(a);
+    if (hidden) {
+      // Si está en un menú desplegable, se abre el menú como lo haría una persona.
+      const box = a.closest('[class*="dropdown" i], li, [class*="menu" i]');
+      const toggle = box && [...box.querySelectorAll('[data-toggle], [data-bs-toggle], [aria-haspopup], a, button')].find(t => t !== a && visible(t));
+      if (toggle) { toggle.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); toggle.click(); }
+      hidden = !visible(a);
+    }
+    const place = placeOf(a);
     a.removeAttribute('target');
     a.click();
-    setTimeout(() => window.removeEventListener('click', stop), 1000);
-    return { ok: true, kind: /^tel:/i.test(a.getAttribute('href')) ? 'el teléfono' : 'WhatsApp' };
+    return { ok: true, kind: /^tel:/i.test(a.getAttribute('href') || '') ? 'el teléfono' : 'WhatsApp', place, hidden };
   }
 
   if (action === 'scan') {

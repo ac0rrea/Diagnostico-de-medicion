@@ -177,6 +177,25 @@ export function buildInsights(session, result) {
     steps.push(`Medir ${list(splitForms.map(f => `"${f.title}"`))} en la misma propiedad de GA4 que el resto del sitio.`);
   }
 
+  // 8c. WhatsApp y teléfono.
+  const contactRow = by.contact;
+  const contactsOk = (session.contacts || []).filter(c => !c.broken);
+  if (contactRow && contactsOk.length && contactRow.state === 'No detectado') {
+    const places = [...new Set(contactsOk.map(c => c.place))];
+    findings.push({ light: 'warn', tag: 'A revisar', title: 'Los clics a WhatsApp no se miden',
+      text: `El sitio tiene botones de ${list([...new Set(contactsOk.map(c => c.kind))])} (${list(places)}). Los tocamos y GA4 no recibió ningún evento: no se puede saber cuántas consultas llegan por ahí ni atribuirlas a las campañas.`,
+      who: 'Paid Media y analítica' });
+    steps.push('Medir los clics a WhatsApp y teléfono con un evento (por ejemplo, contact o click_whatsapp) en GTM.');
+  }
+  const broken = (session.contacts || []).filter(c => c.broken);
+  if (broken.length) {
+    const where = [...new Set(broken.map(c => c.place))];
+    findings.push({ light: 'warn', tag: 'A revisar', title: 'Hay teléfonos que llevan a una página de error',
+      text: `En ${list(where)} los números ${list([...new Set(broken.map(c => c.text || c.href))].slice(0, 3))} son links sin "tel:", así que al tocarlos abren una página que no existe en lugar de llamar.`,
+      who: 'Desarrollo' });
+    steps.push(`Corregir los links de teléfono (${list([...new Set(broken.map(c => c.href))].slice(0, 3))}) para que usen tel:.`);
+  }
+
   // 8b. Lo que se ve con acceso a GA4 y Tag Manager.
   const suite = session.suite?.loadedAt ? session.suite : null;
   if (suite) {

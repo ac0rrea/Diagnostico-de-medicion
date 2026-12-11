@@ -33,7 +33,28 @@ export function suiteForEval(session) {
   return { history: ga4?.history || null, keyEvents: ga4?.keyEvents || null, purchase: ga4?.purchase || null, gtmIssues };
 }
 
+// Dónde están los botones de WhatsApp y teléfono (ej.: "WhatsApp: encabezado en somosflux.com y botón flotante en imowi.somosflux.com").
+export function contactSummary(session) {
+  const list = (session.contacts || []).filter(c => !c.broken);
+  if (!list.length) return '';
+  const host = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return ''; } };
+  const byKind = {};
+  for (const c of list) (byKind[c.kind] ||= new Set()).add(`${c.place} en ${[...new Set(c.pages.map(host))].join(', ')}`);
+  return Object.entries(byKind).map(([k, v]) => `${k}: ${[...v].slice(0, 4).join('; ')}`).join('. ');
+}
+
 export function analyze(session) {
+  const result = evaluateSession(session);
+  const where = contactSummary(session);
+  const row = result.rows.find(r => r.name === 'contact');
+  if (row && where) {
+    row.notes = row.notes.filter(n => !/No encontré botones/.test(n));
+    row.notes.push(`Botones en el sitio: ${where}.`);
+  }
+  return result;
+}
+
+function evaluateSession(session) {
   return evaluate({
     hits: session.hits, dl: session.dl, configured: configuredEvents(session),
     covered: new Set(session.covered), started: true, profile: session.profile || 'ecommerce',

@@ -28,6 +28,7 @@ const page = (title, body, extra = '') => `<!doctype html><html lang="es"><head>
 <main>${body}</main>
 <script>send('page_view'); ${extra}</script></body></html>`;
 
+let cartCount = 0;
 const routes = {
   '/': () => page('Home', '<div class="hero-slider"><a href="/remeras/" onclick="send(\'select_promotion\',{items:[{promotion_name:\'Verano\'}]})"><img alt="Promo verano" width="300" height="100"></a></div><h1>Tienda demo</h1><div class="product-item"><a href="/productos/remera-demo/">Remera demo</a></div>'),
   '/search/': () => page('Búsqueda', '<div class="product-item"><a href="/productos/remera-demo/">Remera demo</a></div>', "send('view_search_results')"),
@@ -48,7 +49,7 @@ const routes = {
     "send('view_item',{currency:'ARS',value:1000,items:[" + JSON.stringify(item).replace(/"/g, "'") + "]})"),
   '/checkout/start/': () => page('Checkout', '<h1>Checkout</h1><p>Completá tus datos</p>', "send('begin_checkout',{currency:'ARS',value:1000,items:[" + JSON.stringify(item).replace(/"/g, "'") + "]})"),
   '/contacto/': () => page('Contacto', '<p>Contacto</p>'),
-  '/carrito/': () => page('Carrito', '<div class="cart-item">Remera demo <button class="cart-remove" onclick="send(\'remove_from_cart\',{currency:\'ARS\',value:1000,items:[' + itemJs + ']}); this.parentElement.remove()">Eliminar</button></div><p>Subtotal $1000</p><a href="/checkout/start/">Iniciar compra</a>')
+  '/carrito/': () => cartCount === 0 ? page('Carrito', '<p>Tu carrito está vacío.</p>') : page('Carrito', '<div class="cart-item">Remera demo <button class="cart-remove" onclick="send(\'remove_from_cart\',{currency:\'ARS\',value:1000,items:[' + itemJs + ']}); this.parentElement.remove()">Eliminar</button></div><p>Subtotal $1000</p><a href="/checkout/start/">Iniciar compra</a>')
 };
 
 const gtmJs = `(function(){var data = {"resource": ${JSON.stringify({
@@ -67,7 +68,9 @@ const gtmJs = `(function(){var data = {"resource": ${JSON.stringify({
 
 export function startDemoStore(port = 0) {
   const hits = [];
+  // Como algunas tiendas reales, el carrito se vacía al entrar al checkout.
   const server = http.createServer((req, res) => {
+    if (new URL(req.url, 'http://x').pathname === '/checkout/start/') cartCount = 0;
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/g/collect') {
       let body = '';
@@ -75,7 +78,7 @@ export function startDemoStore(port = 0) {
       req.on('end', () => { hits.push({ url: req.url, body }); res.writeHead(204).end(); });
       return;
     }
-    if (url.pathname === '/cart/add') { res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}'); return; }
+    if (url.pathname === '/cart/add') { cartCount++; res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}'); return; }
     if (url.pathname === '/gtm.js') { res.writeHead(200, { 'content-type': 'application/javascript' }).end(gtmJs); return; }
     const route = routes[url.pathname];
     if (!route) { res.writeHead(404).end('404'); return; }

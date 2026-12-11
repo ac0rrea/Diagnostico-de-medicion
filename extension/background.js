@@ -97,6 +97,13 @@ export function setTest(tabId, test) {
   persist(tabId);
 }
 
+export function setContacts(tabId, contacts) {
+  const s = sessions.get(tabId);
+  if (!s) return;
+  s.contacts = contacts;
+  persist(tabId);
+}
+
 export function setForms(tabId, forms) {
   const s = sessions.get(tabId);
   if (!s) return;
@@ -236,7 +243,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       return reply({ ok: true });
     }
     if (msg.type === 'auto') {
-      runJourney(tabId, { addLog, markStep, setJourney, getSession, setProfile, setForms, setTest }).catch(error => {
+      runJourney(tabId, { addLog, markStep, setJourney, getSession, setProfile, setForms, setTest, setContacts }).catch(error => {
         setJourney(tabId, { running: false, message: `El recorrido se detuvo: ${error.message}` });
       });
       return reply({ ok: true });
