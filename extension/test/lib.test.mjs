@@ -211,3 +211,37 @@ test('GA4 por API: completa lo que no se pudo verificar y marca eventos clave', 
   assert.ok(ins.findings.some(f => /sin publicar/.test(f.title)));
   assert.ok(ins.findings.some(f => /sin número de pedido/.test(f.title)));
 });
+
+test('formularios: pasos sin medir, conversión al abrir y especificación', async () => {
+  const { analyzeForms } = await import('../lib/forms.js');
+  const { buildInsights } = await import('../lib/insights.js');
+  const forms = [
+    { template: 'sitio.com/contratacion/contratacion-datos-personales/#', url: 'https://sitio.com/contratacion/contratacion-datos-personales/1-plan.html', heading: 'Contratación', title: 'Contratación', variants: 4,
+      totalSteps: 4, currentStep: 1, steps: [{ label: 'Paso 1', fields: [{ label: 'Nombre' }, { label: 'DNI' }], button: 'Siguiente' }], perStepServer: true, server: 'POST /x', events: ['page_view', 'form_submit_venta'], sentToGa4: ['page_view@G-1', 'form_submit_venta@G-1'] },
+    { template: 'app.sitio.com/formulario-nocliente#.html', url: 'https://app.sitio.com/formulario-Nocliente5.html', heading: 'CONTRATACIÓN', title: 'Contratación móvil', variants: 3, totalSteps: 5,
+      steps: [{ label: 'Linea', fields: [{ label: 'a' }], options: 2 }, { label: 'Datos Personales', fields: [{ label: 'b' }] }, { label: 'Foto DNI', fields: [{ label: 'c' }] }, { label: 'Firma', fields: [], noFields: true }, { label: 'Confirmación', fields: [], noFields: true }],
+      files: true, signature: true, server: 'JavaScript', events: ['page_view', 'scroll'], sentToGa4: ['page_view@G-2'] },
+    { template: 'sitio.com/negocios', url: 'https://sitio.com/negocios', heading: 'Negocios', variants: 1, totalSteps: 1, steps: [{ label: 'Formulario', fields: [{ label: 'x' }, { label: 'y' }] }], server: 'POST negocios.php', events: ['page_view'], sentToGa4: ['page_view@G-1'] }
+  ];
+  const out = analyzeForms({ forms, hits: [], mainIds: ['G-1'] });
+  assert.equal(out[0].rows.length, 4);
+  assert.equal(out[0].rows[0].state, 'ok');
+  assert.equal(out[0].rows[3].state, 'no');
+  assert.ok(out[0].issues.some(i => /form_submit_venta se dispara apenas se abre/.test(i.text)));
+  assert.equal(out[0].name, 'contratacion_datos_personales');
+  assert.equal(out[1].name, 'app_formulario_nocliente');
+  assert.ok(out[1].issues.some(i => /otra propiedad/.test(i.text)));
+  assert.match(out[1].spec.pushes[1].code, /step_number: 2, step_name: 'datos_personales', total_steps: 5/);
+  assert.ok(!out[2].multi);
+  const withGa4 = analyzeForms({ forms, hits: [], history: { form_step: 40 } });
+  assert.equal(withGa4[0].rows[2].state, 'maybe');
+
+  const session = { origin: 'https://sitio.com', profile: 'leads', gaIds: ['G-1'], uaIds: [], steps: {}, covered: ['form'], hits: [{ name: 'page_view', page: 'https://sitio.com/', measurementId: 'G-1', ts: 1, items: [] }], forms };
+  const ins = buildInsights(session, evaluate({ profile: 'leads', hits: session.hits, covered: new Set(session.covered) }));
+  assert.ok(ins.findings.some(f => f.title === 'No se sabe en qué paso del formulario se va la gente'));
+  assert.match(ins.title, /en qué paso/);
+  const { htmlReport } = await import('../lib/report.js');
+  const html = htmlReport(session, evaluate({ profile: 'leads', hits: session.hits, covered: new Set(session.covered) }));
+  assert.match(html, /MAPA DE FORMULARIOS/);
+  assert.match(html, /form_step/);
+});

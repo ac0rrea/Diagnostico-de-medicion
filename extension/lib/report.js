@@ -65,6 +65,7 @@ export function textSummary(session, result) {
   if ((session.uaIds || []).length) lines.push(`Universal Analytics todavía cargado: ${session.uaIds.join(', ')} (conviene quitarlo).`);
   const done = stepsOf(session).filter(s => session.covered.includes(s.id)).map(s => s.label);
   lines.push(`Pasos recorridos: ${done.join(', ') || 'ninguno'}`);
+  for (const f of ins.forms || []) lines.push(`Formulario: ${f.title} (${f.url}) · ${f.rows.map(r => `${r.n}. ${r.label}: ${r.state === 'ok' ? 'se mide' : r.state === 'maybe' ? 'a confirmar' : 'no se mide'}`).join(' · ')}`);
   return lines.join('\n');
 }
 
@@ -145,6 +146,12 @@ ul.sq{list-style:none;padding:0;margin:0}
 ul.sq li{position:relative;padding-left:20px;margin:0 0 10px;color:var(--soft)}
 ul.sq li::before{content:"";position:absolute;left:0;top:.62em;width:6px;height:6px;background:var(--orange)}
 ul.plain{list-style:none;padding:0;margin:0}ul.plain li{padding:8px 0;border-top:1px solid var(--line);color:var(--soft);font-size:15px}
+.fsteps{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 6px}
+.fstep{flex:1 1 130px;border:1px solid var(--line);border-radius:4px;padding:10px 12px;background:rgba(255,255,255,.02)}
+.fstep b{display:block;font-size:14px;margin:6px 0 2px;color:var(--ink)}.fstep small{display:block;color:var(--muted);font-size:12px;line-height:1.35}
+.fstep.no{border-color:var(--orange)}
+.forms .card{margin-bottom:12px}.forms h3{font-size:18px;margin:8px 0 2px}.forms .url{color:var(--muted);font-size:13px;word-break:break-all}
+pre.code{white-space:pre-wrap;word-break:break-word;background:var(--sunk);border:1px solid var(--line);border-radius:4px;padding:12px;font-size:12.5px;color:var(--soft)}
 .annex{border-top:1px solid var(--line)}
 .annex h3{margin-top:26px}
 .scroll{overflow-x:auto}
@@ -182,6 +189,7 @@ ${ins.findings.map((f, i) => `<div class="card${i === 0 && f.light === 'bad' ? '
 </div>
 </div></section>
 
+${formsSection(ins.forms)}
 <section class="band"><div class="wrap grid2">
 <div>
 <div class="hud">[ PRÓXIMOS PASOS ]</div>
@@ -192,7 +200,7 @@ ${ins.findings.map((f, i) => `<div class="card${i === 0 && f.light === 'bad' ? '
 <div>
 <div class="hud">[ CÓMO SE HIZO ]</div>
 <h2>Un recorrido real por el sitio</h2>
-<p>Recorrimos ${esc(site)} como lo haría una persona${profile === 'leads' ? ', hasta abrir el formulario de contratación sin enviarlo' : ', hasta iniciar la compra sin pagar'}, y registramos cada evento que llegó a Google Analytics 4. También revisamos lo configurado en Google Tag Manager.</p>
+<p>Recorrimos ${esc(site)} como lo haría una persona${profile === 'leads' ? ((session.forms || []).some(f => f.walk?.steps?.length > 1) ? ', y completamos cada formulario paso por paso con datos de prueba' + ((session.forms || []).some(f => f.walk?.stop === 'submitted') ? ' hasta enviarlo' : ' sin enviarlo') : ', hasta abrir el formulario de contratación sin enviarlo') : ', hasta iniciar la compra sin pagar'}, y registramos cada evento que llegó a Google Analytics 4. También revisamos lo configurado en Google Tag Manager.</p>
 ${suiteSentence(session) ? `<p>${esc(suiteSentence(session))}</p>` : ''}
 <p>${session.test?.finishedAt ? 'Incluye una prueba autorizada por la marca.' : (profile === 'leads' ? 'El envío del formulario solo se confirma con un envío de prueba autorizado.' : 'La compra solo se confirma con una compra de prueba autorizada.')}</p>
 </div>
@@ -211,6 +219,7 @@ ${(session.uaIds || []).length ? `<li><b>Universal Analytics:</b> ${esc(session.
 ${gtm || '<li>No se detectó un contenedor de Google Tag Manager.</li>'}
 </ul>
 ${suiteAnnex(session)}
+${formsAnnex(ins.forms)}
 <h3>Recorrido</h3>
 <ul class="plain">${steps}</ul>
 </div></section>
@@ -249,4 +258,32 @@ function suiteAnnex(session) {
     if (rows.length) items.push(`<li><b>Disparadores en ${esc2(id)}:</b> ${rows.map(e => `<code>${esc2(e.eventName)}</code> ← ${esc2(e.triggers.map(t => `${t.name} (${t.label})`).join(', ') || 'sin disparador')}${e.paused ? ' [pausada]' : ''}`).join(' · ')}</li>`);
   }
   return `<h3>Datos de la cuenta (GA4 y Tag Manager)</h3><ul class="plain">${items.join('')}</ul>`;
+}
+
+const escH = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const STEP_LIGHT = { ok: ['l-ok', 'Se mide'], no: ['l-bad', 'No se mide'], maybe: ['l-warn', 'A confirmar'] };
+
+function formsSection(forms = []) {
+  if (!forms.length) return '';
+  const multi = forms.filter(f => f.multi).length;
+  return `<section class="band forms"><div class="wrap">
+<div class="hud">[ MAPA DE FORMULARIOS ]</div>
+<h2>Qué se ve de cada formulario, paso por paso</h2>
+<p>Encontramos ${forms.length} formulario${forms.length === 1 ? '' : 's'}${multi ? ` (${multi} con varios pasos)` : ''}. ${forms.some(f => f.walk?.steps?.length > 1) ? `Los completamos con datos de prueba ("Prueba Diagnóstico") paso por paso${forms.some(f => f.walk?.stop === 'submitted') ? ', hasta enviarlos' : ', sin enviarlos'}, y registramos qué llega a GA4 en cada uno.` : 'Los recorrimos sin completarlos ni enviarlos.'}</p>
+${forms.map(f => `<div class="card"><span class="light ${f.issues.some(i => i.light === 'bad') ? 'l-bad' : f.issues.some(i => i.light === 'warn') ? 'l-warn' : 'l-ok'}">${f.rows.length} paso${f.rows.length === 1 ? '' : 's'}</span>
+<h3>${escH(f.title)}</h3><div class="url">${escH(f.url.replace(/^https?:\/\//, ''))}</div>
+<div class="fsteps">${f.rows.map(r => `<div class="fstep ${r.state}"><span class="light ${STEP_LIGHT[r.state][0]}">${String(r.n).padStart(2, '0')} · ${STEP_LIGHT[r.state][1]}</span><b>${escH(r.label)}</b><small>${r.fields ? `${r.fields} campo${r.fields === 1 ? '' : 's'}${r.options > 1 ? ` · ${r.options} opciones` : ''}` : escH(r.detail)}</small></div>`).join('')}</div>
+<ul class="sq">${f.issues.map(i => `<li>${escH(i.text)}</li>`).join('')}</ul></div>`).join('')}
+</div></section>`;
+}
+
+function formsAnnex(forms = []) {
+  if (!forms.length) return '';
+  return `<h3>Especificación para medir los formularios</h3>
+<p>${escH(forms[0].spec.rules)} Los nombres de form_name y step_name son sugeridos.</p>
+${forms.map(f => `<h3 style="font-size:16px">${escH(f.title)} · <code>${escH(f.name)}</code></h3>
+<ul class="plain">${f.rows.map(r => `<li><b>Paso ${r.n}: ${escH(r.label)}</b>${r.fieldLabels.length ? ` (${escH(r.fieldLabels.join(', '))})` : ''}. ${escH(r.note)}</li>`).join('')}
+<li><b>Eventos al abrir:</b> ${escH((f.events || []).join(', ') || 'ninguno')}${f.ga4Ids.length ? ` · GA4 ${escH(f.ga4Ids.join(', '))}` : ''} · Envío: ${escH(f.server)}</li></ul>
+<pre class="code">${f.spec.pushes.map(p => `// ${escH(p.when)}\n${escH(p.code)}`).join('\n\n')}</pre>`).join('')}
+<ul class="plain">${forms[0].spec.gtm.map(t => `<li><b>GTM:</b> ${escH(t)}</li>`).join('')}${forms[0].spec.ga4.map(t => `<li><b>GA4:</b> ${escH(t.replace(/form_name = \S+/, 'form_name'))}</li>`).join('')}</ul>`;
 }

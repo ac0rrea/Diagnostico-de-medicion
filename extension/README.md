@@ -89,3 +89,11 @@ Si quien revisa tiene acceso a la propiedad de GA4 o al contenedor de GTM del si
 Configuración (una vez): proyecto de Google Cloud con Google Analytics Admin API, Google Analytics Data API y Tag Manager API habilitadas; ID de cliente OAuth tipo *Aplicación web* con la URI de redireccionamiento `https://<id-de-la-extensión>.chromiumapp.org/` (el panel la muestra en *Configurar conexión*). El ID de cliente se carga en el panel o al armar el zip con `GOOGLE_CLIENT_ID=... ./build-zip.sh`. El campo `key` del manifest fija el ID de la extensión para que esa URI no cambie. El permiso de Google queda solo en la memoria de la sesión del navegador.
 
 Pruebas: `node test/e2e.mjs --google` simula las API de Google.
+
+## Mapa de formularios (v0.5.0, perfil Leads)
+
+Al final del recorrido automático, la extensión busca todos los formularios del sitio (home y páginas del menú), agrupa los que comparten plantilla (por ejemplo, un formulario por plan) y de cada uno detecta los pasos, los campos y cómo se envía.
+
+- **Avanzar con datos de prueba** (activado por defecto): completa cada paso con datos reconocibles ("Prueba Diagnóstico", `diagnostico.weare@example.com`, números de prueba), sube una imagen que dice "PRUEBA" donde pide fotos y dibuja un trazo donde pide firma. Registra qué eventos llegan a GA4 al llegar a cada paso. Frena si un paso pide un código de verificación.
+- **Enviar también el formulario** (desactivado por defecto): hace el envío final. Crea una solicitud real en el sistema del cliente: avisarle antes.
+- El informe suma el mapa de formularios (qué paso se mide y cuál no) y, en el anexo, la especificación para medir cada paso con `form_step` y la conversión con `generate_lead`.

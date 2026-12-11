@@ -57,7 +57,7 @@ function newSession(tab) {
     startedAt: Date.now(), origin, startUrl: tab.url || '',
     hits: [], dl: [], gtmIds: [], gaIds: [], gtmUrls: {}, gtm: {},
     covered: [], steps: {}, journey: { running: false, message: '' }, log: [],
-    profile: null, profileAuto: false, options: { typeInForms: false }, uaIds: [], cartRequests: []
+    profile: null, profileAuto: false, options: { typeInForms: false, advanceForms: true, submitForms: false }, uaIds: [], cartRequests: []
   };
 }
 
@@ -89,6 +89,20 @@ export function setJourney(tabId, journey) {
 }
 
 export function getSession(tabId) { return sessions.get(tabId); }
+
+export function setTest(tabId, test) {
+  const s = sessions.get(tabId);
+  if (!s) return;
+  s.test = { ...(s.test || {}), ...test };
+  persist(tabId);
+}
+
+export function setForms(tabId, forms) {
+  const s = sessions.get(tabId);
+  if (!s) return;
+  s.forms = forms;
+  persist(tabId);
+}
 
 export function setProfile(tabId, profile, auto = false) {
   const s = sessions.get(tabId);
@@ -222,7 +236,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       return reply({ ok: true });
     }
     if (msg.type === 'auto') {
-      runJourney(tabId, { addLog, markStep, setJourney, getSession, setProfile }).catch(error => {
+      runJourney(tabId, { addLog, markStep, setJourney, getSession, setProfile, setForms, setTest }).catch(error => {
         setJourney(tabId, { running: false, message: `El recorrido se detuvo: ${error.message}` });
       });
       return reply({ ok: true });

@@ -22,6 +22,27 @@ async function waitForLoad(tabId, { timeout = 20000, settle = 3500, fromUrl = nu
   await sleep(settle);
 }
 
+// Navega y espera a que la página nueva termine de cargar (no la anterior).
+async function openAndWait(tabId, url, settle = 3500) {
+  let sawLoading = false;
+  const onUpdated = (id, info) => { if (id === tabId && info.status === 'loading') sawLoading = true; };
+  chrome.tabs.onUpdated.addListener(onUpdated);
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.url === url) await chrome.tabs.reload(tabId); else await chrome.tabs.update(tabId, { url });
+    const start = Date.now();
+    while (Date.now() - start < 25000) {
+      await sleep(300);
+      const t = await chrome.tabs.get(tabId).catch(() => null);
+      if (!t) throw new Error('se cerró la pestaña');
+      if (t.status === 'loading') sawLoading = true;
+      if (sawLoading && t.status === 'complete') break;
+      if (!sawLoading && Date.now() - start > 5000) break;
+    }
+  } finally { chrome.tabs.onUpdated.removeListener(onUpdated); }
+  await sleep(settle);
+}
+
 async function inPage(tabId, action, arg) {
   const [result] = await chrome.scripting.executeScript({ target: { tabId }, func: pageAction, args: [action, arg ?? null] });
   return result?.result ?? null;
@@ -76,8 +97,12 @@ export async function runJourney(tabId, api) {
       api.setProfile(tabId, profile, true);
     }
     if (profile === 'leads') {
-      await runLeads(tabId, api, { origin, check, step, ok, fail, hitSince, gateDone });
-      api.setJourney(tabId, { running: false, currentStep: '', message: 'Recorrido terminado. El formulario quedó abierto sin enviar.' });
+      let leadsError = null;
+      await runLeads(tabId, api, { origin, check, step, ok, fail, hitSince, gateDone }).catch(error => { leadsError = error; });
+      if (leadsError && /frenó/.test(leadsError.message)) throw leadsError;
+      await runFormMap(tabId, api, { origin, check, step, ok, fail });
+      if (leadsError) throw leadsError;
+      api.setJourney(tabId, { running: false, currentStep: '', message: 'Recorrido terminado. No se envió ningún formulario.' });
       return;
     }
 
@@ -308,6 +333,129 @@ async function runLeads(tabId, api, { check, step, ok, fail, hitSince, gateDone 
   }
 }
 
+// Plantilla de un formulario: misma ruta salvo números e identificadores (un formulario por plan = una plantilla).
+export function formTemplate(href) {
+  try {
+    const u = new URL(href);
+    const segs = u.pathname.split('/').map(seg => /^\d/.test(seg) ? '#' : seg.replace(/\d+/g, '#'));
+    return u.host.replace(/^www\./, '') + segs.join('/');
+  } catch { return href; }
+}
+
+// Mapa de formularios: busca todos los formularios del sitio y sus pasos, sin completarlos ni enviarlos.
+async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
+  step('forms', 'Buscando todos los formularios del sitio…');
+  const MAX_PAGES = 8, MAX_FORMS = 8;
+  const templates = new Map(); // plantilla -> { urls, labels }
+  const addEntry = (href, label, source) => {
+    const key = formTemplate(href);
+    const t = templates.get(key) || { key, urls: [], labels: new Set(), source };
+    if (!t.urls.includes(href)) t.urls.push(href);
+    if (label) t.labels.add(label);
+    templates.set(key, t);
+  };
+  const queue = [origin + '/'];
+  const visited = new Set();
+  while (queue.length && visited.size < MAX_PAGES) {
+    check();
+    const page = queue.shift();
+    if (visited.has(page)) continue;
+    visited.add(page);
+    if ((await currentUrl(tabId)).split('#')[0] !== page) await openAndWait(tabId, page, 2500);
+    const found = await inPage(tabId, 'formEntries');
+    if (!found) continue;
+    for (const e of found.entries) addEntry(e.href, e.label, page);
+    if (found.here.length) addEntry(found.url.split('#')[0], '', page);
+    for (const p of found.pages) if (!visited.has(p) && !queue.includes(p) && !/\/\d{6,}$/.test(p)) queue.push(p);
+  }
+  const forms = [];
+  for (const t of [...templates.values()].slice(0, MAX_FORMS)) {
+    check();
+    const url = t.urls[0];
+    step('forms', `Revisando formulario ${forms.length + 1} de ${Math.min(templates.size, MAX_FORMS)}…`);
+    const ts = Date.now();
+    // Se recarga aunque ya esté abierto, para registrar lo que se dispara al abrirlo.
+    await openAndWait(tabId, url, 4000);
+    const map = await inPage(tabId, 'formMap').catch(() => null);
+    await sleep(2500); // etiquetas que se disparan unos segundos después de cargar
+    if (!map?.ok) continue;
+    const cur = api.getSession(tabId);
+    const samePage = h => { try { const a = new URL(h.page), b = new URL(map.url); return a.host === b.host && a.pathname === b.pathname; } catch { return false; } };
+    const events = [...new Set([...(cur?.hits || []), ...(cur?.dl || [])].filter(h => (h.ts || 0) >= ts && samePage(h)).map(h => h.name))];
+    const sentToGa4 = [...new Set((cur?.hits || []).filter(h => (h.ts || 0) >= ts && samePage(h)).map(h => `${h.name}@${h.measurementId}`))];
+    let walk = null;
+    const opts = api.getSession(tabId)?.options || {};
+    if (opts.advanceForms !== false && (map.totalSteps > 1 || opts.submitForms)) {
+      step('forms', `Avanzando "${(map.heading || map.title || 'formulario').slice(0, 40)}" con datos de prueba…`);
+      walk = await walkForm(tabId, api, map, { check, submit: !!opts.submitForms });
+      api.addLog(tabId, `${walk.stop === 'submitted' ? '✔' : '•'} ${(map.heading || map.title || '').slice(0, 40)}: llegó al paso ${walk.steps.length}${walk.stop === 'submitted' ? ' y se envió con datos de prueba' : ` (${WALK_STOP[walk.stop] || walk.stop})`}.`);
+    }
+    forms.push({ ...map, walk, template: t.key, variants: t.urls.length, entryLabels: [...t.labels].slice(0, 4), events, sentToGa4, checkedAt: Date.now() });
+  }
+  api.setForms(tabId, forms);
+  const sent = forms.filter(f => f.walk?.stop === 'submitted');
+  if (sent.length) {
+    const since = Math.min(...sent.map(f => f.walk.submittedAt));
+    api.setTest(tabId, { active: false, since, finishedAt: Date.now(), auto: true });
+    ok('submit', `Se envi${sent.length === 1 ? 'ó 1 formulario' : `aron ${sent.length} formularios`} con datos de prueba ("Prueba Diagnóstico").`);
+  }
+  if (forms.length) {
+    const multi = forms.filter(f => f.totalSteps > 1);
+    const walked = forms.filter(f => f.walk && f.walk.steps.length > 1);
+    ok('forms', `${forms.length} formulario(s) encontrados${multi.length ? `, ${multi.length} con varios pasos` : ''}. ${walked.length ? `Se avanzaron ${walked.length} con datos de prueba.` : 'No se completó ninguno.'}`);
+  } else api.markStep(tabId, 'forms', 'skip', 'No encontré formularios en el sitio.');
+}
+
+export const WALK_STOP = {
+  final: 'frenó antes del envío final', otp: 'pide un código de verificación', validation: 'el sitio no aceptó los datos de prueba',
+  stuck: 'no avanzó al tocar el botón', captcha: 'el sitio volvió al mismo paso sin mostrar error (probablemente el reCAPTCHA frenó la prueba automática)', no_button: 'no encontré el botón para avanzar', submitted: 'enviado', error: 'error al completar', limit: 'demasiados pasos'
+};
+
+// Espera a que la página termine de cargar si el clic navegó.
+async function settleAfterClick(tabId, fromUrl) {
+  const start = Date.now();
+  let sawLoading = false;
+  while (Date.now() - start < 15000) {
+    await sleep(400);
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t) throw new Error('se cerró la pestaña');
+    if (t.status === 'loading') sawLoading = true;
+    if (sawLoading && t.status === 'complete') break;
+    // Sin navegación: los formularios con reCAPTCHA tardan unos segundos en enviar.
+    if (!sawLoading && Date.now() - start > 9000 && t.url === fromUrl) break;
+  }
+  await sleep(3000);
+}
+
+// Completa cada paso con datos de prueba y avanza, registrando qué eventos aparecen al llegar a cada uno.
+async function walkForm(tabId, api, map, { check, submit }) {
+  const eventsSince = ts => {
+    const cur = api.getSession(tabId);
+    return [...new Set([...(cur?.hits || []), ...(cur?.dl || [])].filter(h => (h.ts || 0) >= ts - 200).map(h => h.name).filter(n => !/^gtm\./.test(n)))];
+  };
+  let prev = await inPage(tabId, 'stepState');
+  const steps = [{ n: 1, label: prev?.label || map.steps[0]?.label || 'Paso 1', url: prev?.url || map.url, events: null }];
+  const max = Math.max(map.totalSteps || 1, 2) + 3;
+  for (let i = 0; i < max; i++) {
+    check();
+    const ts = Date.now();
+    const r = await inPage(tabId, 'fillStep', { submit }).catch(() => null);
+    if (!r?.ok) return { steps, stop: r?.stop || 'error', field: r?.field || '', button: r?.button || '', filledLast: r?.filled || [], lastEvents: eventsSince(ts) };
+    await settleAfterClick(tabId, prev?.url);
+    const st = await inPage(tabId, 'stepState').catch(() => null) || {};
+    const events = eventsSince(ts);
+    if (r.final) {
+      steps.push({ n: steps.length + 1, label: 'Envío', url: st.url, events, filled: r.filled, submit: true });
+      return { steps, stop: 'submitted', submittedAt: ts, errors: st.errors || [] };
+    }
+    const moved = st.url !== prev?.url || (st.label && st.label !== prev?.label) || (st.n && st.n !== prev?.n);
+    if (!moved) return { steps, stop: (st.errors || []).length ? 'validation' : map.captcha ? 'captcha' : 'stuck', errors: st.errors || [], button: r.button, lastEvents: events };
+    steps.push({ n: steps.length + 1, label: st.label || `Paso ${steps.length + 1}`, url: st.url, events, filled: r.filled });
+    prev = st;
+  }
+  return { steps, stop: 'limit' };
+}
+
 // --- Se ejecuta dentro de la página. Debe ser autosuficiente. ---
 function pageAction(action, arg) {
   const visible = el => {
@@ -438,6 +586,229 @@ function pageAction(action, arg) {
     // Formularios por pasos: los campos de los pasos siguientes existen pero están ocultos.
     const allFields = [...document.querySelectorAll('input, select, textarea')].filter(e => !/^(hidden|submit|button|search|image|reset)$/i.test(e.type || '') && !/recaptcha/i.test(e.name || e.id || '')).length;
     return { ok: fields.length >= 2 || (fields.length >= 1 && next) || allFields >= 3 || (formPage && (next || choices || fields.length > 0)), fields: Math.max(fields.length, allFields) };
+  }
+
+  // --- Mapa de formularios: solo lee, nunca escribe ni envía ---
+  // Mismo sitio incluye subdominios (ej.: tienda.com y app.tienda.com).
+  const siteOf = h => h.replace(/^www\./i, '').toLowerCase().split('.').slice(-2).join('.');
+  const sameSite = href => { try { return siteOf(new URL(href, location.href).hostname) === siteOf(location.hostname); } catch { return false; } };
+  const entryWords = /contrat|lo quiero|^quiero|solicit|cotiz|suscrib|inscrib|reserv|pedir|adquir|me interesa|consult|contact|registr|alta|baja|reclam|turno|presupuesto/i;
+  const formPath = /form|contrat|solicit|inscrip|registro|alta|presupuesto|cotiza|turno|reclamo/i;
+  const realFields = root => [...root.querySelectorAll('input, select, textarea')]
+    .filter(e => !/^(hidden|submit|button|image|reset)$/i.test(e.type || '') && !/recaptcha|captcha|honeypot/i.test(`${e.name} ${e.id} ${e.className}`) && !e.closest('[role="search"], form[action*="search" i], form[action*="busca" i]'));
+
+  const skipPage = /[?&](action|localidad|lang|idioma)=|cambiar-?(localidad|ciudad|zona)/i;
+  const labelOfField = e => (e.labels?.[0]?.innerText || e.placeholder || e.name || e.id || e.type || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  // --- Avance de formularios con datos de prueba (autorizado por quien revisa) ---
+  const errorSel = '.swal2-html-container, .swal2-title, [role="alertdialog"] p, .modal.show .modal-body, .error:not(:empty), .invalid-feedback, .is-invalid, .has-error, .border-danger, [aria-invalid="true"], .text-danger, .alert-danger, .parsley-error, label.error';
+  const otpRe = /c[oó]digo(?!\s*(postal|de [aá]rea))|\bcode\b|\botp\b|token|verificaci[oó]n|\bpin\b/i;
+  const stepNow = () => {
+    const m = (document.body.innerText || '').match(/paso\s*(\d+)\s*(?:de|\/)\s*(\d+)/i);
+    const active = document.querySelector('.tab-nav li.ui-tabs-active, .tab-nav li.active, [role="tab"][aria-selected="true"], .nav-tabs .active, [class*="step" i] li.active, [class*="step" i] li.current');
+    return { label: active ? textOf(active).slice(0, 40) : m ? `Paso ${m[1]}` : '', n: m ? Number(m[1]) : null, url: location.href };
+  };
+  const testValue = e => {
+    const k = `${e.name} ${e.id} ${e.placeholder} ${e.labels?.[0]?.innerText || ''} ${e.getAttribute('aria-label') || ''}`.toLowerCase();
+    if (e.type === 'number') return /altura|n[uú]mero|street|nro/.test(k) ? '123' : String(Math.max(1, Number(e.min) || 1));
+    if (e.type === 'email' || /mail/.test(k)) return 'diagnostico.weare@example.com';
+    if (/apellido|last/.test(k)) return 'Diagnóstico';
+    if (/empresa|raz[oó]n|company/.test(k)) return 'Prueba Diagnóstico';
+    if (/nombre|name/.test(k)) return 'Prueba';
+    if (/cuit|cuil/.test(k)) return '20111111112';
+    if (/dni|documento|doc\b/.test(k)) return '11111111';
+    if (/tel|phone|cel|msisdn|whats|contact.?number|n[uú]mero de contacto/.test(k)) return '1100000000';
+    if (/calle|street|direcci|domicilio|address/.test(k)) return 'Calle Prueba';
+    if (/altura|street.?number|n[uú]mero|nro/.test(k)) return '123';
+    if (/c\.?p\.?|zip|postal/.test(k)) return '9000';
+    if (/piso|floor|depto|flat|casa|house/.test(k)) return '';
+    if (/ciudad|city|localidad|provincia|province/.test(k)) return 'Prueba';
+    if (e.type === 'number') return '1';
+    if (e.type === 'date') return new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+    if (e.tagName === 'TEXTAREA') return 'Prueba de medición de We-Are. Por favor descartar.';
+    return 'Prueba';
+  };
+  const setValue = (e, v) => {
+    const proto = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : e.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, v);
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+    e.dispatchEvent(new Event('blur', { bubbles: true }));
+  };
+  const testImage = () => new Promise(resolve => {
+    const c = document.createElement('canvas'); c.width = 640; c.height = 400;
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 640, 400); g.fillStyle = '#c00'; g.font = 'bold 56px sans-serif';
+    g.fillText('PRUEBA', 200, 180); g.font = '24px sans-serif'; g.fillText('Diagnóstico de medición. No es un documento.', 60, 250);
+    c.toBlob(b => resolve(new File([b], 'prueba.png', { type: 'image/png' })), 'image/png');
+  });
+  const sign = canvas => {
+    const r = canvas.getBoundingClientRect();
+    const pts = [[0.2, 0.6], [0.35, 0.3], [0.5, 0.7], [0.65, 0.3], [0.8, 0.6]].map(([x, y]) => ({ clientX: r.left + r.width * x, clientY: r.top + r.height * y }));
+    const fire = (type, p, Ctor) => canvas.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true, ...p }));
+    for (const [Ctor, down, move, up] of [[PointerEvent, 'pointerdown', 'pointermove', 'pointerup'], [MouseEvent, 'mousedown', 'mousemove', 'mouseup']]) {
+      fire(down, pts[0], Ctor); pts.slice(1).forEach(p => fire(move, p, Ctor)); fire(up, pts[pts.length - 1], Ctor);
+    }
+  };
+
+  if (action === 'stepState') {
+    const errors = [...document.querySelectorAll(errorSel)].filter(visible).map(textOf).filter(t => t && t.length < 120);
+    return { ...stepNow(), errors: [...new Set(errors)].slice(0, 4) };
+  }
+
+  if (action === 'fillStep') {
+    return (async () => {
+      const allowSubmit = !!arg?.submit;
+      let fields = realFields(document).filter(e => visible(e) || (e.type === 'file' && visible(e.closest('.tab-content.active, .tab-pane.active, [role="tabpanel"], fieldset, form, [class*="step" i]') || e.parentElement)));
+      // Paso con opciones en acordeón y sin campos visibles: se abre la opción con menos campos.
+      if (!fields.filter(visible).length) {
+        const toggles = [...document.querySelectorAll('[data-toggle="collapse"], [data-bs-toggle="collapse"], [data-action]')].filter(e => visible(e) && !inChrome(e));
+        const scored = toggles.map(t => { const id = (t.getAttribute('href') || t.dataset.target || t.dataset.bsTarget || '').replace(/^#/, ''); const box = id && document.getElementById(id); return { t, n: box ? realFields(box).length : 99 }; }).sort((a, b) => a.n - b.n);
+        if (scored[0]) { scored[0].t.click(); await new Promise(r => setTimeout(r, 900)); fields = realFields(document).filter(visible); }
+      }
+      const otp = fields.find(e => e.type !== 'hidden' && otpRe.test(`${e.name} ${e.id} ${e.placeholder} ${e.labels?.[0]?.innerText || ''}`) && !/postal|zip|area|cp\b/i.test(`${e.name} ${e.id} ${e.placeholder}`));
+      if (otp) return { ok: false, stop: 'otp', field: labelOfField(otp) };
+      const filled = [];
+      for (const e of fields) {
+        if (e.disabled || e.readOnly) continue;
+        if (e.type === 'file') {
+          const dt = new DataTransfer(); dt.items.add(await testImage());
+          e.files = dt.files; e.dispatchEvent(new Event('change', { bubbles: true })); filled.push('archivo de prueba'); continue;
+        }
+        if (e.tagName === 'SELECT') {
+          const opt = [...e.options].find(o => o.value && !o.disabled && !/selec|eleg|^-/i.test(o.text));
+          if (opt) { setValue(e, opt.value); filled.push(labelOfField(e)); }
+          continue;
+        }
+        if (e.type === 'checkbox') { if (e.required && !e.checked) { e.click(); filled.push(labelOfField(e)); } continue; }
+        if (e.type === 'radio') { const group = document.querySelectorAll(`input[type="radio"][name="${CSS.escape(e.name)}"]`); if (![...group].some(r => r.checked)) { e.click(); filled.push(labelOfField(e)); } continue; }
+        if (e.value) continue;
+        const v = testValue(e);
+        if (v === '' && !e.required) continue;
+        e.focus(); setValue(e, v || 'Prueba');
+        // Si el campo no acepta el valor (largo o formato), se prueba con números del largo pedido.
+        const min = Number(e.getAttribute('exactlength') || e.minLength || 0), max = e.maxLength > 0 ? e.maxLength : 0;
+        if (!e.checkValidity() || !e.value || (min && e.value.length < min) || (max && e.value.length > max)) {
+          const len = Number(e.getAttribute('exactlength')) || Math.max(min, Math.min(max || 8, 10));
+          setValue(e, ('1' + '1'.repeat(30)).slice(0, len));
+          if (!e.checkValidity() && max) setValue(e, String(v).slice(0, max));
+        }
+        filled.push(labelOfField(e));
+      }
+      // Firma en pantalla.
+      const canvas = [...document.querySelectorAll('canvas')].find(c => visible(c) && /sign|firma/i.test(`${c.id} ${c.className} ${c.parentElement?.id} ${c.parentElement?.className}`));
+      if (canvas) { sign(canvas); filled.push('firma de prueba'); }
+      await new Promise(r => setTimeout(r, 400));
+      const nextRe = /siguiente|continuar|avanzar|pr[oó]ximo|next|seguir/i;
+      const submitRe = /enviar|confirmar|finalizar|contratar|solicitar|registr|suscrib|send|submit/i;
+      const buttons = [...document.querySelectorAll('button, input[type="submit"], input[type="button"], a[role="button"], a.button, a.btn')].filter(b => visible(b) && !b.disabled && !inChrome(b));
+      const next = buttons.find(b => nextRe.test(textOf(b)));
+      const submit = buttons.find(b => submitRe.test(textOf(b)) && !nextRe.test(textOf(b)));
+      const button = next || submit;
+      if (!button) return { ok: false, stop: 'no_button', filled };
+      const final = !next;
+      if (final && !allowSubmit) return { ok: false, stop: 'final', filled, button: textOf(button).slice(0, 40) };
+      button.scrollIntoView({ block: 'center' });
+      button.click();
+      return { ok: true, filled, button: textOf(button).slice(0, 40), final, step: stepNow() };
+    })();
+  }
+
+  if (action === 'formEntries') {
+    const out = [];
+    const seen = new Set();
+    for (const e of document.querySelectorAll('a[href]')) {
+      const href = e.href.split('#')[0];
+      if (!/^https?:/.test(href) || !sameSite(href) || seen.has(href) || skipPage.test(href) || /novedad|noticia|blog|\.pdf$/i.test(pathOf(e))) continue;
+      if (href === location.href.split('#')[0] || pathOf(e) === '/') continue; // abre una ventana en la misma página
+      const t = textOf(e);
+      if (entryWords.test(t) || formPath.test(pathOf(e))) { seen.add(href); out.push({ href, label: t.slice(0, 60) || pathOf(e), nav: inChrome(e) }); }
+    }
+    // Páginas del menú para seguir buscando formularios.
+    const pages = links().filter(a => inChrome(a) && pathOf(a).length > 1 && !skipPage.test(a.href) && !/novedad|noticia|blog|\.pdf$|login|ingresar|mi-?cuenta|ayuda/i.test(pathOf(a) + textOf(a)))
+      .map(a => a.href.split('#')[0]).filter((h, i, arr) => arr.indexOf(h) === i).slice(0, 12);
+    // Formularios que ya están en esta página (incluidos los de ventanas emergentes).
+    const here = [...document.querySelectorAll('form')].filter(f => realFields(f).length >= 2).map(f => {
+      const modal = f.closest('[class*="modal" i], [role="dialog"], [class*="popup" i]');
+      return { id: f.id || f.getAttribute('name') || '', fields: realFields(f).length, modal: !!modal, visible: visible(f) };
+    });
+    return { entries: out.slice(0, 60), pages, here, url: location.href };
+  }
+
+  if (action === 'formMap') {
+    const labelOf = e => {
+      const l = e.labels?.[0]?.innerText || e.getAttribute('aria-label') || e.placeholder || e.title || '';
+      if (l.trim()) return l.replace(/\s+/g, ' ').replace(/\*$/, '').trim().slice(0, 50);
+      const opt = e.tagName === 'SELECT' ? e.options[0]?.text : '';
+      const raw = opt && !/^\s*$|^\s*-|selec|eleg/i.test(opt) ? opt : e.name || e.id || e.type;
+      return raw.replace(/[-_]+/g, ' ').replace(/\b(load|input)\b/gi, '').trim().replace(/^./, c => c.toUpperCase()).slice(0, 50);
+    };
+    const kind = e => e.tagName === 'SELECT' ? 'select' : e.tagName === 'TEXTAREA' ? 'texto largo' : e.type === 'file' ? 'archivo' : e.type || 'text';
+    const fieldInfo = e => ({ label: labelOf(e), type: kind(e), required: !!e.required });
+    const nextRe = /siguiente|continuar|avanzar|pr[oó]ximo|next|seguir/i;
+    const submitRe = /enviar|confirmar|finalizar|contratar|solicitar|registr|suscrib|send|submit/i;
+    const all = realFields(document);
+    if (!all.length) return { ok: false };
+    const textBody = document.body.innerText || '';
+    const ofN = textBody.match(/paso\s*(\d+)\s*(?:de|\/)\s*(\d+)/i);
+    // Indicador de pasos: pestañas o barra de progreso con varios ítems.
+    const navSel = '.tab-nav li, [role="tablist"] [role="tab"], [class*="stepper" i] li, [class*="steps" i] > li, ol[class*="step" i] li, ul[class*="step" i] li, [class*="wizard" i] li, [class*="progress" i] li, .nav-tabs li';
+    // Contenedores de paso: cada uno con sus campos.
+    const contSel = '.tab-content, .tab-pane, [role="tabpanel"], fieldset, [class*="step" i]:not(li):not(ol):not(ul), [class*="paso" i]:not(li), [data-step]';
+    let containers = [...document.querySelectorAll(contSel)].filter(c => realFields(c).length && !c.closest('[role="search"]'));
+    // Solo los más externos que no contengan a otro contenedor con campos distintos.
+    containers = containers.filter(c => !containers.some(o => o !== c && c.contains(o) && realFields(o).length === realFields(c).length) && !containers.some(o => o !== c && o.contains(c) && realFields(o).length === realFields(c).length && containers.indexOf(o) < containers.indexOf(c)));
+    containers = containers.filter(c => !containers.some(o => o !== c && c.contains(o)));
+    const insideStep = li => containers.some(c => c.contains(li));
+    const navAll = [...document.querySelectorAll(navSel)].filter(li => textOf(li).length > 1 && textOf(li).length < 40 && !inChrome(li) && !insideStep(li));
+    // Un solo menú de pasos: el grupo de ítems hermanos más grande.
+    const groups = new Map();
+    for (const li of navAll) groups.set(li.parentElement, [...(groups.get(li.parentElement) || []), li]);
+    const navItems = [...groups.values()].filter(g => g.length >= 2).sort((x, y) => y.length - x.length)[0] || [];
+    const navLabels = [...new Set(navItems.map(li => textOf(li).replace(/^\d+\s*[.)-]?\s*/, '')))].slice(0, 10);
+    // Pestaña a la que pertenece un contenedor: el link del menú que apunta a su id o al de un ancestro.
+    const navTarget = {};
+    for (const li of navItems) { const a = li.matches('a') ? li : li.querySelector('a[href^="#"]'); const id = a?.getAttribute('href')?.slice(1); if (id) navTarget[id] = textOf(li).replace(/^\d+\s*[.)-]?\s*/, ''); }
+    const tabOf = c => { for (let x = c; x && x !== document.body; x = x.parentElement) if (x.id && navTarget[x.id]) return navTarget[x.id]; return ''; };
+    let steps;
+    if (containers.length >= 2) {
+      steps = containers.map((c, i) => {
+        const btns = [...c.querySelectorAll('button, input[type="submit"], input[type="button"], a')].map(textOf).filter(t => nextRe.test(t) || submitRe.test(t));
+        const heading = c.querySelector('h1,h2,h3,h4,h5,legend,.card-header,[class*="title" i]');
+        return { label: (tabOf(c) || (Object.keys(navTarget).length ? '' : navLabels[i]) || textOf(heading || {}) || `Paso ${i + 1}`).slice(0, 40), fields: realFields(c).map(fieldInfo).slice(0, 25), button: btns[0] || '', visible: visible(c) };
+      });
+      // Varios contenedores en el mismo paso (ej.: opciones en acordeón): se agrupan si el menú tiene menos pasos.
+      if (navLabels.length) {
+        const byLabel = [];
+        for (const s of steps) {
+          const prev = byLabel[byLabel.length - 1];
+          if (prev && (s.label === prev.label || !navLabels.includes(s.label))) { prev.fields.push(...s.fields); prev.options = (prev.options || 1) + 1; } else byLabel.push({ ...s });
+        }
+        steps = byLabel;
+      }
+    } else {
+      const btn = [...document.querySelectorAll('button, input[type="submit"], input[type="button"]')].map(textOf).find(t => nextRe.test(t) || submitRe.test(t)) || '';
+      steps = [{ label: ofN ? `Paso ${ofN[1]}` : 'Formulario', fields: all.map(fieldInfo).slice(0, 25), button: btn, visible: true }];
+    }
+    if (navLabels.length) steps.sort((x, y) => (navLabels.indexOf(x.label) + 1 || 99) - (navLabels.indexOf(y.label) + 1 || 99));
+    // Pasos del menú sin campos propios (ej.: "Confirmación").
+    for (const l of navLabels) if (!steps.some(s => s.label === l)) steps.push({ label: l, fields: [], button: '', visible: false, noFields: true });
+    const form = all[0].form;
+    const choices = [...document.querySelectorAll('[data-toggle="collapse"], [data-bs-toggle="collapse"], [data-action]')]
+      .filter(e => !inChrome(e) && textOf(e).length > 3 && textOf(e).length < 80).map(textOf);
+    const choiceList = [...new Set(choices)].filter(c => !choices.some(o => o !== c && c.includes(o))).slice(0, 6);
+    return {
+      ok: true, url: location.href, title: document.title.slice(0, 80),
+      heading: textOf(document.querySelector('h1, h2') || {}).slice(0, 80),
+      totalSteps: ofN ? Number(ofN[2]) : Math.max(steps.length, navLabels.length),
+      currentStep: ofN ? Number(ofN[1]) : 1,
+      steps,
+      choices: choiceList,
+      server: form ? `${(form.method || 'get').toUpperCase()} ${form.getAttribute('action') || location.pathname}` : 'JavaScript',
+      perStepServer: !!(form && /post/i.test(form.method) && ofN && Number(ofN[2]) > 1),
+      files: all.some(e => e.type === 'file'),
+      signature: !!document.querySelector('canvas[class*="sign" i], canvas[id*="sign" i], [class*="signature" i] canvas, #signature-pad'),
+      captcha: !!document.querySelector('.g-recaptcha, [name="g-recaptcha-response"], script[src*="recaptcha"], iframe[src*="recaptcha"]'),
+      modal: !!all[0].closest('[class*="modal" i], [role="dialog"]')
+    };
   }
 
   if (action === 'touchForm') {

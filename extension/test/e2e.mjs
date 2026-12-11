@@ -34,9 +34,11 @@ try {
   const call = msg => panel.evaluate(m => chrome.runtime.sendMessage(m), { tabId, ...msg });
   await call({ type: 'start', reload: false });
   if (process.argv.includes('--type')) await call({ type: 'option', key: 'typeInForms', value: true });
+  if (process.argv.includes('--no-advance')) await call({ type: 'option', key: 'advanceForms', value: false });
+  if (process.argv.includes('--submit')) await call({ type: 'option', key: 'submitForms', value: true });
   await call({ type: 'auto' });
 
-  const deadline = Date.now() + 240000;
+  const deadline = Date.now() + 600000;
   let session;
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 2000));
@@ -83,6 +85,7 @@ try {
   console.log(session.journey.message);
   console.log(session.log.map(l => l.text).join('\n'));
   console.log('\n' + textSummary(session, result));
+  if (process.argv.includes('--dump')) fs.writeFileSync(process.argv[process.argv.indexOf('--dump') + 1], JSON.stringify(session, null, 1));
   if (process.argv.includes('--report')) fs.writeFileSync(process.argv[process.argv.indexOf('--report') + 1], htmlReport(session, result));
   const by = Object.fromEntries(result.rows.map(r => [r.name, r.state]));
   const expected = { view_item: 'Correcto', add_to_cart: 'Parcial', begin_checkout: 'Correcto', purchase: 'No verificable', view_item_list: 'Correcto', select_item: 'Correcto', search: 'Parcial', view_cart: 'No detectado', remove_from_cart: 'Correcto', select_promotion: 'Correcto' };

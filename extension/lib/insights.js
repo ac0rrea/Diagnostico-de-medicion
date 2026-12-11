@@ -1,3 +1,4 @@
+import { analyzeForms } from './forms.js';
 // Traduce el diagnóstico técnico a conclusiones simples para el equipo y la marca:
 // veredicto, recorrido por fases, hallazgos con su impacto y próximos pasos.
 
@@ -159,6 +160,23 @@ export function buildInsights(session, result) {
     steps.push(`Sumar ${list(missingRec.map(r => r.name))}.`);
   }
 
+  // 8a. Formularios: en qué paso se mide y en cuál no.
+  const mainHost = (() => { try { return new URL(session.origin).host.replace(/^www\./, ''); } catch { return ''; } })();
+  const mainIds = [...new Set(session.hits.filter(h => { try { return new URL(h.page).host.replace(/^www\./, '') === mainHost; } catch { return false; } }).map(h => h.measurementId))];
+  const forms = (session.forms || []).length ? analyzeForms({ forms: session.forms, hits: session.hits, history: session.suite?.ga4?.history || null, mainIds }) : [];
+  const blind = forms.filter(f => f.multi && f.issues.some(i => /en qué paso abandona/.test(i.text)));
+  if (blind.length) {
+    const stepsTotal = blind.reduce((a, f) => a + f.rows.length, 0);
+    findings.push({ light: 'bad', tag: 'Prioridad alta', title: 'No se sabe en qué paso del formulario se va la gente',
+      text: `${blind.length === 1 ? 'El formulario' : `Los ${blind.length} formularios`} de ${list(blind.map(f => `"${f.title}"`))} ${blind.length === 1 ? 'tiene' : 'suman'} ${stepsTotal} pasos, y GA4 solo ve cuando se abre${blind.length === 1 ? '' : 'n'}. No hay forma de saber cuánta gente llega a cada paso ni dónde abandona, que es justo donde se pierden las ventas.`,
+      who: 'Analítica, desarrollo y Paid Media' });
+    steps.push(`Medir cada paso de ${blind.length === 1 ? 'el formulario' : 'los formularios'} con un evento form_step (especificación en el anexo) y armar el embudo en GA4.`);
+  }
+  const splitForms = forms.filter(f => f.issues.some(i => /otra propiedad/.test(i.text)));
+  if (splitForms.length) {
+    steps.push(`Medir ${list(splitForms.map(f => `"${f.title}"`))} en la misma propiedad de GA4 que el resto del sitio.`);
+  }
+
   // 8b. Lo que se ve con acceso a GA4 y Tag Manager.
   const suite = session.suite?.loadedAt ? session.suite : null;
   if (suite) {
@@ -222,6 +240,9 @@ export function buildInsights(session, result) {
     title = profile === 'leads' ? 'Las conversiones se cuentan <b>sin que nadie envíe</b> el formulario' : 'Las ventas se cuentan <b>sin que nadie compre</b>';
     lead = profile === 'leads' ? `La conversión de ${site} se dispara al abrir el formulario. Hoy los reportes muestran más solicitudes de las reales y las campañas aprenden de datos equivocados.`
       : `La conversión de ${site} se dispara al cargar una página, no al terminar la compra. Hoy los reportes muestran más ventas de las reales y las campañas aprenden de datos equivocados.`;
+  } else if (profile === 'leads' && blind.length) {
+    title = 'No se puede ver <b>en qué paso</b> se abandonan los formularios';
+    lead = `En ${site} hay ${forms.length} formulario${forms.length === 1 ? '' : 's'}${blind.length ? `, ${blind.length} con varios pasos` : ''}. GA4 registra cuando alguien los abre, pero no lo que pasa entre el primer paso y el envío. Abajo está el mapa de cada uno y qué evento sumar en cada paso.`;
   } else if (badCritical.length) {
     title = `${what[0].toUpperCase() + what.slice(1)} no mide la acción de <b>${plain(badCritical[0])}</b>`;
     lead = `En ${site} faltan o fallan ${badCritical.length} de los ${critical.length} eventos más importantes. Sin ellos no se puede seguir el camino hasta ${conv} ni optimizar las campañas.`;
@@ -256,7 +277,7 @@ export function buildInsights(session, result) {
     criticalOk: critical.filter(r => r.state === 'Correcto').length,
     critical: critical.length
   };
-  return { title, lead, phases, findings, steps: [...new Set(steps)].slice(0, 6), counts };
+  return { title, lead, phases, findings, steps: [...new Set(steps)].slice(0, 6), counts, forms };
 }
 
 function inflatedFinding(findings) { return findings.find(f => f.title === 'Las conversiones están infladas'); }

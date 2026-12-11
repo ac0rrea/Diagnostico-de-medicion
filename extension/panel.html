@@ -57,7 +57,11 @@
             </select>
           </label>
           <small id="profile-note"></small>
-          <label id="type-row" class="check-row" hidden><input type="checkbox" id="type-in-forms"> Escribir en un campo del formulario (sin enviarlo) para medir form_start</label>
+          <div id="type-row" hidden>
+            <label class="check-row"><input type="checkbox" id="type-in-forms"> Escribir en un campo del formulario (sin enviarlo) para medir form_start</label>
+            <label class="check-row"><input type="checkbox" id="advance-forms"> Avanzar los pasos de cada formulario con datos de prueba ("Prueba Diagnóstico", @example.com)</label>
+            <label class="check-row"><input type="checkbox" id="submit-forms"> Enviar también el formulario: crea una solicitud de prueba real en el sistema del cliente</label>
+          </div>
         </div>
         <p id="journey-msg" class="hint"></p>
         <ul id="steps" class="steps"></ul>
@@ -101,6 +105,13 @@
           </label>
           <div class="actions"><button id="btn-g-save" class="secondary">Guardar</button></div>
         </details>
+      </div>
+
+      <div id="forms-panel" class="panel" hidden>
+        <p class="eyebrow">FORMULARIOS</p>
+        <h2>Pasos de cada formulario</h2>
+        <p class="hint">Verde: GA4 recibe un evento en ese paso. El resto no se mide.</p>
+        <div id="forms"></div>
       </div>
 
       <div id="results"></div>

@@ -1,10 +1,12 @@
 import { PROFILES, TIERS } from './lib/baseline.js';
 import { STATE_CLASS, ALERT_TEXT, analyze, textSummary, htmlReport } from './lib/report.js';
+import { buildInsights } from './lib/insights.js';
 
 const $ = id => document.getElementById(id);
 let tabId = null;
 let session = null;
 let lastResult = null;
+let lastInsights = null;
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const send = msg => chrome.runtime.sendMessage({ tabId, ...msg });
@@ -45,11 +47,15 @@ function render(tab) {
 
   const profile = session.profile || 'ecommerce';
   const result = analyze(session);
+  lastInsights = buildInsights(session, result);
   renderTest(profile);
   $('profile').value = profile;
   $('profile-note').textContent = !session.profile ? 'Se detecta al empezar el recorrido.' : session.profileAuto ? 'Detectado automáticamente. Cambialo si no corresponde.' : '';
   $('type-row').hidden = profile !== 'leads';
   $('type-in-forms').checked = !!session.options?.typeInForms;
+  $('advance-forms').checked = session.options?.advanceForms !== false;
+  $('submit-forms').checked = !!session.options?.submitForms;
+  $('submit-forms').disabled = session.options?.advanceForms === false;
   lastResult = result;
   const anyData = session.hits.length || session.dl.length || session.covered.length;
   const level = anyData ? result.alert : 'pendiente';
@@ -65,6 +71,7 @@ function render(tab) {
   renderSteps(steps.filter(s => !s.auto), $('steps-optional'));
   renderResults(result);
   renderSuite();
+  renderForms();
   renderTags();
   renderLive();
 }
@@ -123,6 +130,14 @@ function renderTags() {
          ${c.dynamicTags ? `<p>${c.dynamicTags} etiqueta(s) usan un nombre de evento dinámico; se listan los eventos de sus disparadores.</p>` : ''}`
       : `<p><b>${esc(id)}</b> · ${esc(c.error || 'leyendo…')}</p>`).join('')}
   </div>`;
+}
+
+function renderForms() {
+  const forms = lastInsights?.forms || [];
+  $('forms-panel').hidden = !forms.length;
+  $('forms').innerHTML = forms.map(f => `<div class="event"><div class="event-top"><span><b>${esc(f.title)}</b></span><span class="pill">${f.rows.length} paso${f.rows.length === 1 ? '' : 's'}</span></div>
+    <div class="sources">${f.rows.map(r => `<span class="src ${r.state === 'ok' ? 'on' : ''}" title="${esc(r.note)}">${r.n}. ${esc(r.label)}</span>`).join('')}</div>
+    ${f.issues.length ? `<p>${esc(f.issues.map(i => i.text).join(' '))}</p>` : ''}</div>`).join('');
 }
 
 let google = { connected: false, clientId: '', redirectUri: '' };
@@ -221,6 +236,11 @@ $('btn-auto').addEventListener('click', () => start(true));
 $('btn-manual').addEventListener('click', () => start(false));
 $('profile').addEventListener('change', e => send({ type: 'profile', profile: e.target.value }));
 $('type-in-forms').addEventListener('change', e => send({ type: 'option', key: 'typeInForms', value: e.target.checked }));
+$('advance-forms').addEventListener('change', e => send({ type: 'option', key: 'advanceForms', value: e.target.checked }));
+$('submit-forms').addEventListener('change', e => {
+  if (e.target.checked && !confirm('Se va a enviar cada formulario con datos de prueba. Crea solicitudes reales en el sistema del cliente. ¿El cliente está avisado?')) { e.target.checked = false; return; }
+  send({ type: 'option', key: 'submitForms', value: e.target.checked });
+});
 $('btn-test-start').addEventListener('click', () => {
   const leads = (session?.profile || 'ecommerce') === 'leads';
   if (confirm(leads ? '¿El cliente autorizó un envío de prueba del formulario?' : '¿El cliente autorizó una compra de prueba?')) send({ type: 'test', action: 'start' });

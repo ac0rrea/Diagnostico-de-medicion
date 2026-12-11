@@ -54,6 +54,7 @@ export const STEPS_LEADS = [
   { id: 'cta', label: 'Clic en contratar', auto: true, hint: 'Tocar "Contratar", "Lo quiero" o el botón equivalente.' },
   { id: 'form', label: 'Formulario abierto', auto: true, hint: 'Llegar al formulario de contratación. No enviarlo.' },
   { id: 'form_interact', label: 'Empezar a completar', auto: false, hint: 'Opcional: escribir en un campo, sin enviar, para probar form_start.' },
+  { id: 'forms', label: 'Mapa de formularios', auto: true, hint: 'Encontrar todos los formularios del sitio y sus pasos, sin completarlos.' },
   { id: 'contact', label: 'WhatsApp o teléfono', auto: true, hint: 'Tocar el botón de WhatsApp o el teléfono (la extensión no abre la conversación).' },
   { id: 'submit', label: 'Envío de prueba', auto: false, hint: 'Solo con un envío de prueba autorizado por el cliente.' }
 ];
