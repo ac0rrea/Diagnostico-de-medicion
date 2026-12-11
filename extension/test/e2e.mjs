@@ -35,6 +35,7 @@ try {
   await call({ type: 'start', reload: false });
   if (process.argv.includes('--type')) await call({ type: 'option', key: 'typeInForms', value: true });
   if (process.argv.includes('--no-advance')) await call({ type: 'option', key: 'advanceForms', value: false });
+  if (process.argv.includes('--purchase')) await call({ type: 'option', key: 'purchaseTest', value: true });
   if (process.argv.includes('--submit')) await call({ type: 'option', key: 'submitForms', value: true });
   await call({ type: 'auto' });
 
@@ -88,7 +89,8 @@ try {
   if (process.argv.includes('--dump')) fs.writeFileSync(process.argv[process.argv.indexOf('--dump') + 1], JSON.stringify(session, null, 1));
   if (process.argv.includes('--report')) fs.writeFileSync(process.argv[process.argv.indexOf('--report') + 1], htmlReport(session, result));
   const by = Object.fromEntries(result.rows.map(r => [r.name, r.state]));
-  const expected = { view_item: 'Correcto', add_to_cart: 'Parcial', begin_checkout: 'Correcto', purchase: 'No verificable', view_item_list: 'Correcto', select_item: 'Correcto', search: 'Parcial', view_cart: 'No detectado', remove_from_cart: 'Correcto', select_promotion: 'Correcto' };
+  const expected = { view_item: 'Correcto', add_to_cart: 'Parcial', begin_checkout: 'Correcto', purchase: 'No verificable', view_item_list: 'Correcto', select_item: 'Correcto', search: 'Parcial', view_cart: 'No detectado', remove_from_cart: 'Correcto', select_promotion: 'Correcto', add_shipping_info: 'Correcto', add_payment_info: 'Correcto' };
+  if (process.argv.includes('--purchase')) expected.purchase = 'Correcto';
   // Con GA4: purchase pasa a verificado (con compras sin pedido = Parcial), view_cart aparece en 28 días.
   if (mockGoogle) Object.assign(expected, { purchase: 'Con errores', view_cart: 'Parcial', add_shipping_info: 'Correcto', sign_up: 'No detectado' });
   const wrong = realUrl ? [] : Object.entries(expected).filter(([k, v]) => by[k] !== v);

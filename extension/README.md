@@ -15,7 +15,7 @@ Para actualizar, reemplazar el contenido de la carpeta por el del zip nuevo y to
 
 1. Abrir la tienda en una pestaña y tocar el ícono de la extensión. Se abre el panel lateral.
 2. Tocar **Recorrido automático**. La extensión detecta el tipo de sitio (se puede cambiar en el panel):
-   - **E-commerce:** abre la home, toca un banner, prueba el buscador, entra a una categoría con productos (descarta las páginas de contenido), abre un producto, elige talle o variante, lo agrega al carrito, abre el carrito, toca "Iniciar compra" y al final quita el producto del carrito. **No completa datos ni compra.**
+   - **E-commerce:** abre la home, toca un banner, prueba el buscador, entra a una categoría con productos (descarta las páginas de contenido), abre un producto, elige talle o variante, lo agrega al carrito, abre el carrito (el de verdad, no el aviso de "producto agregado"), toca "Iniciar compra", completa el checkout con datos de prueba (e-mail @example.com, código postal 1425, primer envío, transferencia o efectivo como pago) y al final quita el producto del carrito con el tacho o el botón "-". **Nunca completa datos de tarjeta y frena antes del botón que genera el pedido**, salvo que se active "Hacer también la compra de prueba".
    - **Leads y contratación:** elige una localidad si el sitio la pide, busca los planes, toca WhatsApp o teléfono (sin abrir la conversación), toca "Contratar" o "Lo quiero" y abre el formulario. Si se marca la opción, escribe y borra en un campo para probar form_start. **Nunca envía el formulario.**
 
    Un paso cuenta como hecho solo si hay prueba de que pasó (por ejemplo, el carrito cambió). Si no, queda para hacerlo a mano y sus eventos salen como "No verificable", no como faltantes.
@@ -36,7 +36,10 @@ El carrito de la tienda queda con el producto agregado. Conviene usar una ventan
 | --- | --- | --- |
 | Críticos | view_item, add_to_cart, begin_checkout, purchase | Alerta roja |
 | Recomendados | view_item_list, select_item, view_cart, remove_from_cart, add_shipping_info, add_payment_info | Alerta naranja |
-| Buenas prácticas | search (o view_search_results), sign_up, login, add_to_wishlist, view_promotion, select_promotion | Sugerencia |
+| Buenas prácticas | search (o view_search_results) | Sugerencia |
+| Sugerencias opcionales | sign_up, login, add_to_wishlist, view_promotion, select_promotion | Sin peso en el diagnóstico ni en los hallazgos |
+
+En Tiendanube, la integración nativa de GA4 mide sola view_item_list, select_item, view_item, add_to_cart, remove_from_cart, view_cart, begin_checkout, add_shipping_info, add_payment_info y purchase, así que todos se pueden exigir. Favoritos, promociones, login y registro dependen del tema o de configuración manual.
 
 ### Leads y contratación
 
@@ -89,6 +92,11 @@ Si quien revisa tiene acceso a la propiedad de GA4 o al contenedor de GTM del si
 Configuración (una vez): proyecto de Google Cloud con Google Analytics Admin API, Google Analytics Data API y Tag Manager API habilitadas; ID de cliente OAuth tipo *Aplicación web* con la URI de redireccionamiento `https://<id-de-la-extensión>.chromiumapp.org/` (el panel la muestra en *Configurar conexión*). El ID de cliente se carga en el panel o al armar el zip con `GOOGLE_CLIENT_ID=... ./build-zip.sh`. El campo `key` del manifest fija el ID de la extensión para que esa URI no cambie. El permiso de Google queda solo en la memoria de la sesión del navegador.
 
 Pruebas: `node test/e2e.mjs --google` simula las API de Google.
+
+## Checkout de prueba (v0.6.0, perfil E-commerce)
+
+- **Completar el checkout con datos de prueba** (prendida por defecto): contacto, dirección, primer envío y un medio de pago sin tarjeta. Marca "Envío en el checkout" y "Pago en el checkout" como hechos solo si se pudo avanzar o llegó el evento.
+- **Hacer también la compra de prueba** (apagada, pide confirmación): toca "Finalizar compra" con transferencia o efectivo. Crea un pedido real que hay que cancelar en el panel de la tienda. Si el único pago es con tarjeta o sigue en una pasarela externa, frena ahí.
 
 ## Mapa de formularios (v0.5.0, perfil Leads)
 

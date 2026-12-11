@@ -57,7 +57,7 @@ function newSession(tab) {
     startedAt: Date.now(), origin, startUrl: tab.url || '',
     hits: [], dl: [], gtmIds: [], gaIds: [], gtmUrls: {}, gtm: {},
     covered: [], steps: {}, journey: { running: false, message: '' }, log: [],
-    profile: null, profileAuto: false, options: { typeInForms: false, advanceForms: true, submitForms: false }, uaIds: [], cartRequests: []
+    profile: null, profileAuto: false, options: { typeInForms: false, advanceForms: true, submitForms: false, checkoutTest: true, purchaseTest: false }, uaIds: [], cartRequests: []
   };
 }
 

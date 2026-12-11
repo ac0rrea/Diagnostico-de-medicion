@@ -4,7 +4,9 @@
 export const TIERS = {
   critico: { label: 'Críticos', alert: 'Alerta roja' },
   recomendado: { label: 'Recomendados', alert: 'Alerta naranja' },
-  buena_practica: { label: 'Buenas prácticas', alert: 'Sugerencia' }
+  buena_practica: { label: 'Buenas prácticas', alert: 'Sugerencia' },
+  // No todas las tiendas tienen cuentas, favoritos o banners: no suman ni restan al diagnóstico.
+  sugerencia: { label: 'Sugerencias opcionales', alert: 'Sin peso en el diagnóstico' }
 };
 
 // Pasos del recorrido. auto: el recorrido automático lo intenta.
@@ -16,10 +18,10 @@ export const STEPS_ECOMMERCE = [
   { id: 'product', label: 'Producto', auto: true, hint: 'Hacer clic en un producto del listado.' },
   { id: 'add_to_cart', label: 'Agregar al carrito', auto: true, hint: 'Elegir variante si hace falta y agregar al carrito.' },
   { id: 'cart', label: 'Carrito', auto: true, hint: 'Abrir el carrito.' },
-  { id: 'checkout', label: 'Inicio del checkout', auto: true, hint: 'Tocar "Iniciar compra" o "Finalizar compra". No completar datos.' },
+  { id: 'checkout', label: 'Inicio del checkout', auto: true, hint: 'Tocar "Iniciar compra" o "Finalizar compra" desde el carrito.' },
+  { id: 'shipping', label: 'Envío en el checkout', auto: true, hint: 'Completar contacto y dirección con datos de prueba y elegir un envío.' },
+  { id: 'payment', label: 'Pago en el checkout', auto: true, hint: 'Elegir un medio de pago (transferencia o efectivo), sin pagar.' },
   { id: 'remove', label: 'Quitar del carrito', auto: true, hint: 'Quitar el producto del carrito (después del checkout).' },
-  { id: 'shipping', label: 'Envío en el checkout', auto: false, hint: 'Opcional: completar el paso de envío del checkout.' },
-  { id: 'payment', label: 'Pago en el checkout', auto: false, hint: 'Opcional: elegir un medio de pago, sin pagar.' },
   { id: 'purchase', label: 'Compra de prueba', auto: false, hint: 'Solo con una compra de prueba autorizada.' },
   { id: 'account', label: 'Registro o login', auto: false, hint: 'Opcional: crear cuenta o iniciar sesión.' },
   { id: 'wishlist', label: 'Favoritos', auto: false, hint: 'Opcional: agregar un producto a favoritos.' },
@@ -39,11 +41,11 @@ export const BASELINE_ECOMMERCE = [
   { name: 'add_shipping_info', tier: 'recomendado', step: 'shipping', params: ECOM },
   { name: 'add_payment_info', tier: 'recomendado', step: 'payment', params: ECOM },
   { name: 'search', tier: 'buena_practica', step: 'search', params: ['search_term'], aliases: ['view_search_results'] },
-  { name: 'sign_up', tier: 'buena_practica', step: 'account', params: [] },
-  { name: 'login', tier: 'buena_practica', step: 'account', params: [] },
-  { name: 'add_to_wishlist', tier: 'buena_practica', step: 'wishlist', params: ECOM },
-  { name: 'view_promotion', tier: 'buena_practica', step: 'promo', params: ['items'] },
-  { name: 'select_promotion', tier: 'buena_practica', step: 'promo', params: ['items'] }
+  { name: 'sign_up', tier: 'sugerencia', step: 'account', params: [] },
+  { name: 'login', tier: 'sugerencia', step: 'account', params: [] },
+  { name: 'add_to_wishlist', tier: 'sugerencia', step: 'wishlist', params: ECOM },
+  { name: 'view_promotion', tier: 'sugerencia', step: 'promo', params: ['items'] },
+  { name: 'select_promotion', tier: 'sugerencia', step: 'promo', params: ['items'] }
 ];
 
 // Sitios de contratación o captación por formulario (servicios, telefonía, educación, etc.).
