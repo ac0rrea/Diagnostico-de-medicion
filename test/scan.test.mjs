@@ -1,0 +1,25 @@
+import {summarize,tagsFromContainer,mergeContainerSignals} from '../netlify/functions/scan.mjs';
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+test('escaneo: falsos positivos y etiquetas en GTM', () => {
+const html = '<div class="g-recaptcha gtm-click"></div><script src="https://www.googletagmanager.com/gtag/js?id=AW-123456789"></script>';
+let s = summarize([{url:'u',html}]);
+assert.equal(s.find(x=>x.name==='GA4').pages.length,0,'recaptcha/AW no es GA4');
+assert.equal(s.find(x=>x.name==='GTM').pages.length,0,'gtm-click no es GTM');
+const real = '<script src="https://www.googletagmanager.com/gtag/js?id=G-AB12CD34EF"></script><script>(function(){})(window,"GTM-ABC1234")</script>';
+s = summarize([{url:'u',html:real}]);
+assert.deepEqual(s.find(x=>x.name==='GA4').ids,['G-AB12CD34EF']);
+assert.deepEqual(s.find(x=>x.name==='GTM').ids,['GTM-ABC1234']);
+const container = String.raw`var data = {"resource":{"tags":[{"function":"__googtag","vtp_tagId":"G-ZZ99YY88XX"},{"function":"__html","vtp_html":"<script>!function(f,b,e,v){}(window,document,'script','https:\/\/connect.facebook.net\/en_US\/fbevents.js');fbq('init','1234567890');<\/script>"},{"function":"__cvt_123","vtp_pixelId":"9876543210"}]}}`;
+const t = tagsFromContainer(container);
+assert.equal(t.ga4.hint,true); assert.deepEqual(t.ga4.ids,['G-ZZ99YY88XX']);
+assert.equal(t.pixel.hint,true); assert.deepEqual(t.pixel.ids.sort(),['1234567890','9876543210']);
+assert.equal(t.clarity.hint,false);
+const empty = tagsFromContainer('var data={"resource":{"tags":[]}}');
+assert.equal(empty.ga4.hint,false); assert.equal(empty.pixel.hint,false);
+const sigs = summarize([{url:'u',html:real}]);
+mergeContainerSignals(sigs,[{id:'GTM-ABC1234',checked:true,...t}]);
+assert.deepEqual(sigs.find(x=>x.name==='Meta Pixel').containers,['GTM-ABC1234']);
+assert.deepEqual(sigs.find(x=>x.name==='GA4').ids,['G-AB12CD34EF','G-ZZ99YY88XX']);
+assert.deepEqual(sigs.find(x=>x.name==='Clarity').containers,[]);
+});

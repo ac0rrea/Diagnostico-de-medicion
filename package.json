@@ -1,5 +1,10 @@
 {
   "name": "weare-diagnostico-medicion",
   "private": true,
-  "dependencies": { "@netlify/blobs": "11.1.7" }
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@netlify/blobs": "11.1.7"
+  }
 }

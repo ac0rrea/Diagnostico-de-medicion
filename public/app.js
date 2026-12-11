@@ -91,13 +91,13 @@ function renderScan() {
   node.querySelector('[data-clarity-help]')?.addEventListener('click',() => { $('clarity-guide').open = true; });
 }
 function signalSummary(signal,data) {
-  if (signal.name !== 'Clarity') return signal.pages.length ? 'Indicio en '+signal.pages.length+' página(s)' : 'Sin indicios en el HTML';
   const sources = [];
   if (signal.pages.length) sources.push('HTML de '+signal.pages.length+' página(s)');
   if (signal.containers?.length) sources.push('GTM publicado ('+signal.containers.join(', ')+')');
+  if (signal.name === 'GTM') return sources.length ? 'Indicio en '+sources.join(' y ') : 'Sin indicios en el HTML';
   if (sources.length) return 'Indicio en '+sources.join(' y ')+' · falta confirmar actividad';
-  const inspected = data.clarityGtm?.filter(c => c.checked).length ?? 0;
-  return (inspected ? 'Sin indicios en HTML ni en los contenedores consultados' : 'Sin indicios en el HTML')+' · verificar al navegar';
+  const inspected = (data.gtmContainers ?? data.clarityGtm)?.filter(c => c.checked).length ?? 0;
+  return (inspected ? 'Sin indicios en HTML ni en los contenedores GTM consultados' : 'Sin indicios en el HTML')+' · verificar al navegar';
 }
 function renderSiteReview() {
   $('site-review').hidden = !pendingSite.size;
