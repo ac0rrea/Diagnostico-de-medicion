@@ -29,9 +29,12 @@ La función revisa el HTML público de la URL y hasta dos rutas del mismo origen
 
 El escaneo sugiere la marca cuando aparece declarada en el HTML, y la plataforma cuando reconoce una sola firma. Completa campos vacíos y solicita confirmarlos. En el checklist, propone notas a partir de señales visibles de GA4, GTM, Clarity y Meta Pixel. Se pueden agregar a una nota sin perder el texto manual. El estado siempre lo elige quien audita.
 
-Para Clarity, el escaneo también inspecciona el JavaScript de hasta dos contenedores GTM publicados detectados, mediante el endpoint público de Google. La señal se muestra con su origen. El contenedor puede incluir una etiqueta condicionada por consentimiento, rutas u otras reglas. La inspección no ejecuta JavaScript ni comprueba que la etiqueta se haya activado. Si falta una señal, el aplicativo dirige a la guía de verificación del checklist. Para confirmar ejecución se puede buscar una solicitud de recopilación de Clarity al navegar o revisar el disparo en GTM. Para confirmar recepción, se busca la sesión en Grabaciones del proyecto correspondiente.
+El escaneo también inspecciona el JavaScript de hasta dos contenedores GTM publicados detectados, mediante el endpoint público de Google, y busca etiquetas de Clarity, GA4 y Meta Pixel configuradas ahí. La señal se muestra con su origen. El contenedor puede incluir una etiqueta condicionada por consentimiento, rutas u otras reglas. La inspección no ejecuta JavaScript ni comprueba que la etiqueta se haya activado. Si falta una señal, el aplicativo dirige a la guía de verificación del checklist. Para confirmar ejecución se puede buscar una solicitud de recopilación de Clarity al navegar o revisar el disparo en GTM. Para confirmar recepción, se busca la sesión en Grabaciones del proyecto correspondiente.
 
 Los estados del checklist los completa quien audita. Consentimiento, compras, CAPI y deduplicación requieren controles adicionales.
 
 El prototipo utiliza un código de equipo para el historial. La derivación se comparte mediante el informe y el vínculo de seguimiento que se complete en la ficha.
 
+## Pruebas
+
+`npm test` ejecuta las pruebas del escaneo con el runner de Node, sin dependencias adicionales.

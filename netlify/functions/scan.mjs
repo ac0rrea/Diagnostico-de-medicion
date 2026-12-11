@@ -5,8 +5,10 @@ import { isIP } from 'node:net';
 
 const MAX_BYTES = 768 * 1024;
 const patterns = [
-  ['GA4', /(?:googletagmanager\.com\/gtag\/js|google-analytics\.com\/g\/collect|\bG-[A-Z0-9]{5,}\b)/i, /\bG-[A-Z0-9]{5,}\b/gi],
-  ['GTM', /(?:googletagmanager\.com\/(?:gtm\.js|ns\.html)|\bGTM-[A-Z0-9]{4,}\b)/i, /\bGTM-[A-Z0-9]{4,}\b/gi],
+  // Los IDs de GA4 y GTM son siempre mayúsculas: sin la bandera i se evitan falsos positivos como "g-recaptcha" o "gtm-click".
+  // gtag/js sola no alcanza para GA4, porque también carga Google Ads (AW-) y otras etiquetas de Google.
+  ['GA4', /(?:google-analytics\.com\/g\/collect|\bG-[A-Z0-9]{6,12}\b)/, /\bG-[A-Z0-9]{6,12}\b/g],
+  ['GTM', /(?:googletagmanager\.com\/(?:gtm\.js|ns\.html)|\bGTM-[A-Z0-9]{4,10}\b)/, /\bGTM-[A-Z0-9]{4,10}\b/g],
   ['Clarity', /(?:clarity\.ms\/(?:tag|collect)|clarity\s*\(\s*['"]consentv2)/i, /clarity\.ms\/tag\/([a-z0-9]+)/gi],
   ['Meta Pixel', /(?:connect\.facebook\.net\/[^"'\s]*fbevents\.js|facebook\.com\/tr[/?]|\bfbq\s*\()/i,
     /(?:fbq\s*\(\s*['"]init['"]\s*,\s*['"]|facebook\.com\/tr\?id=)(\d{5,})/gi]
@@ -150,17 +152,35 @@ export function summarize(pages) {
       Array.from(p.html.matchAll(identifier),m => m[1] ?? m[0])))].slice(0,12)};
   });
 }
-export function clarityFromContainer(source) {
-  const script = source.replace(/\\(?:u00([0-9a-f]{2})|x([0-9a-f]{2}))/gi,
+function unescapeScript(source) {
+  return source.replace(/\\(?:u00([0-9a-f]{2})|x([0-9a-f]{2}))/gi,
     (match,a,b) => {
       const char = String.fromCharCode(parseInt(a ?? b,16));
-      return /[a-z0-9./:_ -]/i.test(char) ? char : match;
-    }).replace(/\\\//g,'/');
+      return /[a-z0-9./:_ "'()=,-]/i.test(char) ? char : match;
+    }).replace(/\\([\/"'])/g,'$1');
+}
+const unique = (items,limit=12) => [...new Set(items)].slice(0,limit);
+export function clarityFromContainer(source) {
+  const script = unescapeScript(source);
   const marker = /(?:^|[^a-z0-9.-])(?:[\w-]+\.)*clarity\.ms\/(?:tag\/|collect\b)|Microsoft Clarity\s*-\s*Official/i;
-  const ids = [...new Set(Array.from(script.matchAll(/(?:^|[^a-z0-9.-])(?:[\w-]+\.)*clarity\.ms\/tag\/([a-z0-9]+)(?=[?"'\\\s<]|$)/gi),m=>m[1]))].slice(0,12);
+  const ids = unique(Array.from(script.matchAll(/(?:^|[^a-z0-9.-])(?:[\w-]+\.)*clarity\.ms\/tag\/([a-z0-9]+)(?=[?"'\\\s<]|$)/gi),m=>m[1]));
   return {hint:marker.test(script),ids};
 }
-async function inspectClarityGtm(ids,globalSignal) {
+// Señales de GA4 y Meta Pixel configuradas como etiquetas dentro de un contenedor GTM publicado.
+export function tagsFromContainer(source) {
+  const script = unescapeScript(source);
+  const ga4Ids = unique(Array.from(script.matchAll(/\bG-[A-Z0-9]{6,12}\b/g),m => m[0]));
+  const ga4Tag = /"function"\s*:\s*"__(?:gaawc|gaawe|googtag)"/.test(script);
+  const pixelIds = unique(Array.from(script.matchAll(
+    /(?:fbq\s*\(\s*['"]init['"]\s*,\s*['"]|"vtp_pixelId"\s*:\s*"|facebook\.com\/tr\?id=)(\d{5,20})/gi),m => m[1]));
+  const pixelTag = /connect\.facebook\.net\/[^"'\s]*fbevents\.js/i.test(script);
+  return {
+    clarity:clarityFromContainer(source),
+    ga4:{hint:ga4Ids.length > 0 || ga4Tag,ids:ga4Ids},
+    pixel:{hint:pixelIds.length > 0 || pixelTag,ids:pixelIds}
+  };
+}
+async function inspectGtm(ids,globalSignal) {
   return Promise.all(ids.filter(id => /^GTM-[A-Z0-9]{4,16}$/i.test(id)).slice(0,2).map(async id => {
     const url = new URL('https://www.googletagmanager.com/gtm.js');
     url.searchParams.set('id',id.toUpperCase());
@@ -168,12 +188,22 @@ async function inspectClarityGtm(ids,globalSignal) {
     try {
       const response = await requestHtml(url,await resolvePublic(url),signal,true);
       if (response.html !== undefined) {
-        const details = clarityFromContainer(response.html);
-        return {id,checked:true,partial:response.result.includes('parcialmente'),...details};
+        return {id,checked:true,partial:response.result.includes('parcialmente'),...tagsFromContainer(response.html)};
       }
     } catch { /* An unavailable public container does not invalidate the site scan. */ }
-    return {id,checked:false,hint:false,ids:[]};
+    const empty = {hint:false,ids:[]};
+    return {id,checked:false,clarity:empty,ga4:empty,pixel:empty};
   }));
+}
+// Suma a cada señal del HTML lo encontrado en los contenedores GTM, indicando en qué contenedor apareció.
+export function mergeContainerSignals(signals,containers) {
+  for (const [name,key] of [['Clarity','clarity'],['GA4','ga4'],['Meta Pixel','pixel']]) {
+    const entry = signals.find(item => item.name === name);
+    const matches = containers.filter(container => container[key]?.hint);
+    entry.containers = matches.map(container => container.id);
+    entry.ids = unique([...entry.ids,...matches.flatMap(container => container[key].ids)]);
+  }
+  return signals;
 }
 export default async function scan(request) {
   const respond = (data,status=200) => Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
@@ -204,17 +234,14 @@ export default async function scan(request) {
     pages.push(...await Promise.all(next.map(route => fetchPage(route,host,signal))));
     const signals = summarize(pages);
     const gtm = signals.find(entry => entry.name === 'GTM');
-    const clarity = signals.find(entry => entry.name === 'Clarity');
-    const clarityGtm = await inspectClarityGtm(gtm.ids,signal);
-    const matches = clarityGtm.filter(container => container.hint);
-    clarity.containers = matches.map(container => container.id);
-    clarity.ids = [...new Set([...clarity.ids,...matches.flatMap(container => container.ids)])].slice(0,12);
+    const containers = await inspectGtm(gtm.ids,signal);
+    mergeContainerSignals(signals,containers);
     return respond({
       finalUrl:first.url,
       pages:pages.map(({url,result,html}) => ({url,result,ok:html !== undefined})),
       site:siteMetadata(pages),
       signals,
-      clarityGtm
+      gtmContainers:containers.map(({id,checked,partial}) => ({id,checked,partial:!!partial}))
     });
   } catch {
     return respond({error:'Ingresar una URL pública válida para el escaneo.'},400);
