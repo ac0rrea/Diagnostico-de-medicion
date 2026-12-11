@@ -21,7 +21,8 @@ Para actualizar, reemplazar el contenido de la carpeta por el del zip nuevo y to
    Un paso cuenta como hecho solo si hay prueba de que pasó (por ejemplo, el carrito cambió). Si no, queda para hacerlo a mano y sus eventos salen como "No verificable", no como faltantes.
 3. Si un paso no se puede hacer solo (por ejemplo, un botón poco común), el panel lo marca y se hace a mano. Los eventos se registran igual. Con **Hecho** se marca un paso recorrido a mano.
 4. **Prueba autorizada:** con autorización del cliente, tocar **Registrar compra de prueba** (o **Registrar envío de prueba** en un sitio de leads), completar la compra o el formulario en la pestaña y tocar **Terminé la prueba**. Así se verifican purchase, envío, pago y la conversión del formulario.
-5. Con **Copiar resumen** se pega el resultado en la ficha del aplicativo o en Monday. **Descargar informe** genera un HTML imprimible.
+5. **Descargar informe** genera un HTML para compartir con el equipo y con la marca. La primera parte explica en lenguaje simple qué se encontró: un veredicto, el recorrido por etapas con su estado, los hallazgos con por qué importan y los próximos pasos. El detalle técnico por evento queda como anexo al final.
+6. Con **Copiar resumen** se pega el resultado en la ficha del aplicativo o en Monday.
 
 También se puede elegir **Recorrer a mano** para hacer todo el recorrido sin automatización.
 
@@ -75,3 +76,4 @@ La extensión solo registra mientras hay un diagnóstico abierto y solo en la pe
 - `npm test`: pruebas de los lectores de GA4, GTM y la evaluación.
 - `node test/e2e.mjs`: carga la extensión en Chromium con Playwright y corre el recorrido contra una tienda demo local (`test/demo-store/server.mjs`). Con `--url https://sitio.com/` corre contra un sitio real y con `--type` habilita escribir en formularios.
 - `./build-zip.sh`: arma el zip para repartir en `dist/`.
+- `node test/e2e.mjs --report informe.html`: guarda el informe generado.

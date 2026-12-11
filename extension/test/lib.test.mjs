@@ -131,3 +131,23 @@ test('compra de prueba: purchase con transaction_id', () => {
   const sinId = evaluate({ hits: [{ ...purchase, transaction_id: undefined }], covered: new Set(['purchase']) }).rows.find(r => r.name === 'purchase');
   assert.equal(sinId.state, 'Parcial');
 });
+
+test('insights: veredicto y hallazgos en lenguaje simple', async () => {
+  const { buildInsights } = await import('../lib/insights.js');
+  const session = { origin: 'https://sitio.com', profile: 'leads', gaIds: ['G-1', 'G-2'], uaIds: ['UA-1-1'], steps: {}, covered: ['plans', 'cta', 'form'],
+    hits: [{ name: 'form_submit_venta', page: 'https://sitio.com/contratar', measurementId: 'G-1', ts: 1, items: [] }, { name: 'page_view', page: 'https://otro.sitio.com/', measurementId: 'G-2', ts: 2, items: [] }] };
+  const result = evaluate({ profile: 'leads', hits: session.hits, covered: new Set(session.covered) });
+  const ins = buildInsights(session, result);
+  assert.match(ins.title, /sin que nadie envíe/);
+  assert.equal(ins.findings[0].title, 'Las conversiones están infladas');
+  assert.ok(ins.findings.some(f => /Universal Analytics/.test(f.title)));
+  assert.ok(ins.findings.some(f => /propiedades separadas/.test(f.title)));
+  assert.equal(ins.phases.length, 5);
+  assert.match(ins.steps[0], /disparador de la conversión/);
+
+  const shop = { origin: 'https://tienda.com', profile: 'ecommerce', gaIds: ['G-1'], uaIds: [], steps: {}, covered: ['product', 'add_to_cart'],
+    hits: [{ name: 'view_item', currency: 'ARS', value: 1, items: [{ item_id: '1' }], measurementId: 'G-1', page: 'https://tienda.com/p', ts: 1 }] };
+  const ins2 = buildInsights(shop, evaluate({ hits: shop.hits, covered: new Set(shop.covered) }));
+  assert.match(ins2.title, /agregar al carrito/);
+  assert.equal(ins2.findings[0].tag, 'Prioridad alta');
+});

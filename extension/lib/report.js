@@ -1,4 +1,5 @@
 import { TIERS, PROFILES } from './baseline.js';
+import { buildInsights, LIGHT } from './insights.js';
 
 const stepsOf = session => PROFILES[session.profile || 'ecommerce'].steps;
 const profileLabel = session => PROFILES[session.profile || 'ecommerce'].label;
@@ -28,7 +29,10 @@ export function skippedNotes(session) {
 
 export function textSummary(session, result) {
   const date = new Date(session.startedAt).toLocaleString('es-AR');
-  const lines = [`Diagnóstico de eventos GA4 · ${session.origin}`, `Fecha: ${date} · Tipo de sitio: ${profileLabel(session)}`, ALERT_TEXT[result.alert], ''];
+  const ins = buildInsights(session, result);
+  const lines = [`Diagnóstico de eventos GA4 · ${session.origin}`, `Fecha: ${date} · Tipo de sitio: ${profileLabel(session)}`, '',
+    ins.title.replace(/<\/?b>/g, ''), ins.lead, '', 'Hallazgos:', ...ins.findings.map(f => `- [${f.tag}] ${f.title}: ${f.text}`), '',
+    'Próximos pasos:', ...ins.steps.map((s, i) => `${i + 1}. ${s}`), '', '--- Detalle técnico ---', ALERT_TEXT[result.alert], ''];
   for (const [tier, info] of Object.entries(TIERS)) {
     lines.push(`${info.label}:`);
     for (const r of result.rows.filter(row => row.tier === tier)) {
@@ -47,36 +51,152 @@ export function textSummary(session, result) {
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+const LIGHT_LABEL = { ok: 'l-ok', warn: 'l-warn', bad: 'l-bad', idle: 'l-idle' };
+
 export function htmlReport(session, result) {
-  const date = new Date(session.startedAt).toLocaleString('es-AR');
+  const ins = buildInsights(session, result);
+  const date = new Date(session.startedAt);
+  const dateText = date.toLocaleDateString('es-AR');
+  const site = session.origin.replace(/^https?:\/\/(www\.)?/, '');
+  const profile = session.profile || 'ecommerce';
+
   const tiers = Object.entries(TIERS).map(([tier, info]) => `
-    <h2>${esc(info.label)} <small>${esc(info.alert)}</small></h2>
-    <table><thead><tr><th>Evento</th><th>Estado</th><th>GA4</th><th>dataLayer</th><th>GTM</th><th>Detalle</th></tr></thead><tbody>
-    ${result.rows.filter(r => r.tier === tier).map(r => `<tr><td>${r.label !== r.name ? `${esc(r.label)}<br>` : ''}<code>${esc(r.name)}</code></td><td class="${STATE_CLASS[r.state]}">${esc(r.state)}</td>
-      <td>${r.sentCount ? `Sí (${r.sentCount})` : 'No'}</td><td>${r.inDataLayer ? 'Sí' : 'No'}</td><td>${r.inGtm ? 'Configurado' : '-'}</td><td>${esc(r.notes.join(' '))}</td></tr>`).join('')}
-    </tbody></table>`).join('');
-  const gtm = Object.entries(session.gtm || {}).map(([id, c]) => `<p><b>${esc(id)}</b> ${c.status === 'ok'
-    ? `versión ${esc(c.version)} · eventos GA4: ${esc((c.events || []).map(e => e.name + (e.paused ? ' (pausado)' : '')).join(', ') || 'ninguno')}`
-    : esc(c.error || c.status)}</p>`).join('');
+    <h3>${esc(info.label)} <span class="meta">· si faltan: ${esc(info.alert.toLowerCase())}</span></h3>
+    <div class="scroll"><table class="stack"><thead><tr><th>Evento</th><th>Estado</th><th>GA4</th><th>dataLayer</th><th>GTM</th><th>Detalle</th></tr></thead><tbody>
+    ${result.rows.filter(r => r.tier === tier).map(r => `<tr><td data-l="Evento">${r.label !== r.name ? `${esc(r.label)}<br>` : ''}<code>${esc(r.name)}</code></td>
+      <td data-l="Estado"><span class="light ${LIGHT_LABEL[LIGHT[r.state]]}">${esc(r.state)}</span></td>
+      <td data-l="GA4" class="n">${r.sentCount ? `Sí (${r.sentCount})` : 'No'}</td><td data-l="dataLayer" class="n">${r.inDataLayer ? 'Sí' : 'No'}</td>
+      <td data-l="GTM" class="n">${r.inGtm ? 'Configurado' : '-'}</td><td data-l="Detalle">${esc(r.notes.join(' '))}</td></tr>`).join('')}
+    </tbody></table></div>`).join('');
+  const gtm = Object.entries(session.gtm || {}).map(([id, c]) => `<li><b>${esc(id)}</b> ${c.status === 'ok'
+    ? `· versión ${esc(c.version)} · eventos GA4 configurados: ${esc((c.events || []).map(e => e.name + (e.paused ? ' (pausado)' : '')).join(', ') || 'ninguno')}`
+    : esc(c.error || c.status)}</li>`).join('');
   const steps = stepsOf(session).map(s => {
     const st = session.steps[s.id];
-    return `<li>${session.covered.includes(s.id) ? '✔' : st?.status === 'fail' ? '✖' : '–'} ${esc(s.label)}${st?.note ? `: ${esc(st.note)}` : ''}</li>`;
+    const done = session.covered.includes(s.id);
+    return `<li><span class="light ${done ? 'l-ok' : st?.status === 'fail' ? 'l-warn' : 'l-idle'}">${done ? 'Hecho' : st?.status === 'fail' ? 'A mano' : st?.status === 'skip' ? 'No aplica' : 'Sin hacer'}</span> <b>${esc(s.label)}</b>${st?.note ? ` · ${esc(st.note)}` : ''}</li>`;
   }).join('');
-  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Eventos GA4 · ${esc(session.origin)}</title>
-<style>body{font-family:Montserrat,Arial,sans-serif;background:#0c1323;color:#f3f5fa;max-width:960px;margin:0 auto;padding:0 24px 40px}
-.top{background:#e35a33;color:#131722;padding:8px 16px;font:700 12px Arial;letter-spacing:.08em;margin:0 -24px 24px}
-h1{font-size:24px}h2{font-size:17px;margin-top:28px}h2 small{color:#ff987b;font-size:12px;font-weight:600;margin-left:6px}
-table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid #293a58;vertical-align:top}
-th{color:#b1bed4;font-weight:600}code{font-weight:700}.good{color:#80dfae}.partial{color:#ffbc72}.error{color:#ff969b}.absent{color:#c5ccd5}.unknown{color:#a9c8ff}
-.alert{padding:12px 14px;border-radius:10px;background:#172843;border:1px solid #374e74;font-weight:600}p,li{color:#d4e1f5;font-size:14px;line-height:1.55}
-@media print{body{background:#fff;color:#111}p,li,th{color:#333}.alert{background:#f3f3f3;border-color:#ccc}}</style></head><body>
-<div class="top">WE ARE · DIAGNÓSTICO DE EVENTOS GA4</div>
-<h1>${esc(session.origin)}</h1><p>Fecha: ${esc(date)}${session.journey?.platform ? ` · Plataforma: ${esc(session.journey.platform)}` : ''} · Tipo de sitio: ${esc(profileLabel(session))}</p>
-<p class="alert">${esc(ALERT_TEXT[result.alert])}</p>
+
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Diagnóstico de medición · ${esc(site)}</title>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&family=Chakra+Petch:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#030508;--sunk:#070b12;--raised:#0c121c;--line:#1b2533;--ink:#f2f4f7;--muted:#9aa6b6;--soft:#c9d0da;--orange:#f55726;--ok:#3ddc97;--warn:#ffc24b;--grid:rgba(255,255,255,.035)}
+*{box-sizing:border-box;min-width:0}
+html,body{background:var(--bg);color:var(--ink);margin:0}
+body{font:17px/1.6 Archivo,system-ui,sans-serif;overflow-x:clip;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.sky{position:relative;background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:80px 80px}
+.sky::before{content:"";position:absolute;inset:0 0 auto 0;height:420px;background:radial-gradient(60% 70% at 50% 0,rgba(245,87,38,.16),transparent 70%);pointer-events:none}
+.band{position:relative;padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1140px;margin-inline:auto}
+.hud,.meta,th,.num,.light,code,.pn{font-family:"Chakra Petch",system-ui,sans-serif}
+.hud{color:var(--orange);font-size:13px;letter-spacing:.08em;font-weight:600}
+.meta{color:var(--muted);font-size:13px;letter-spacing:.04em;font-weight:500}
+header.top{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+.logo{font:900 22px Archivo,system-ui,sans-serif;letter-spacing:.02em}.logo span{color:var(--orange)}
+h1{font-weight:900;font-size:clamp(30px,4.6vw,50px);line-height:1.05;letter-spacing:-.02em;margin:10px 0 14px;text-transform:uppercase;max-width:22ch}
+h1 b{color:var(--orange);font-weight:900}
+h2{font-weight:800;font-size:clamp(22px,2.6vw,28px);line-height:1.15;margin:6px 0 16px}
+h3{font-weight:800;font-size:18px;margin:0 0 6px}
+p{margin:0 0 12px;color:var(--soft);max-width:72ch}
+.lead{font-size:19px;color:var(--ink);max-width:64ch}
+.card{position:relative;background:var(--sunk);border:1px solid var(--line);border-radius:4px;padding:18px 20px}
+.card::before,.card::after{content:"";position:absolute;width:12px;height:12px;border-color:var(--orange);border-style:solid}
+.card::before{top:-1px;left:-1px;border-width:2px 0 0 2px}.card::after{bottom:-1px;right:-1px;border-width:0 2px 2px 0}
+.card.core{border-color:color-mix(in srgb,var(--orange) 60%,var(--line))}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:24px}
+.num{font-size:clamp(30px,4vw,42px);font-weight:600;line-height:1}.num.o{color:var(--orange)}
+.stats small{display:block;color:var(--muted);font-size:14px;margin-top:8px;line-height:1.4}
+.flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:24px}
+.flow .card{padding:14px 16px}
+.pn{font-size:32px;font-weight:600;line-height:1;color:transparent;-webkit-text-stroke:1.1px var(--orange)}
+.flow h3{font-size:16px;margin:8px 0 4px}.flow p{font-size:14px;margin:0 0 8px}
+.flow .alerta{border-color:var(--orange)}.flow .alerta .pn{-webkit-text-stroke:0;color:var(--orange)}
+.light{display:inline-flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap}
+.light::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
+.l-ok{color:var(--ok)}.l-warn{color:var(--warn)}.l-bad{color:var(--orange)}.l-idle{color:var(--muted)}.l-idle::before{box-shadow:none}
+.hall{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.hall h3{font-size:17px;margin:8px 0 0}.hall p{font-size:15px;margin:6px 0 0}
+.who{font-family:"Chakra Petch",system-ui,sans-serif;color:var(--muted);font-size:13px;margin-top:10px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+ol.steps{list-style:none;padding:0;margin:0;counter-reset:s}
+ol.steps li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;padding:12px 0;border-top:1px solid var(--line);color:var(--soft)}
+ol.steps li::before{content:counter(s,decimal-leading-zero);font-family:"Chakra Petch",system-ui,sans-serif;color:var(--orange);font-weight:600}
+ul.sq{list-style:none;padding:0;margin:0}
+ul.sq li{position:relative;padding-left:20px;margin:0 0 10px;color:var(--soft)}
+ul.sq li::before{content:"";position:absolute;left:0;top:.62em;width:6px;height:6px;background:var(--orange)}
+ul.plain{list-style:none;padding:0;margin:0}ul.plain li{padding:8px 0;border-top:1px solid var(--line);color:var(--soft);font-size:15px}
+.annex{border-top:1px solid var(--line)}
+.annex h3{margin-top:26px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);text-align:left;font-weight:600;padding:10px 12px;border-bottom:1px solid var(--line)}
+td{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--soft)}
+td:first-child{color:var(--ink);font-weight:600}td.n{font-family:"Chakra Petch",system-ui,sans-serif;color:var(--ink);white-space:nowrap}
+code{font-size:13px}
+footer{border-top:1px solid var(--line);color:var(--muted);font-size:14px}
+footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:center}
+@media(max-width:860px){.flow{grid-template-columns:repeat(2,minmax(0,1fr))}.hall,.grid2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.flow,.stats{grid-template-columns:minmax(0,1fr)}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{border:0;padding:4px 0}.stack td::before{content:attr(data-l);display:block;font-family:"Chakra Petch",system-ui,sans-serif;font-size:12px;color:var(--muted);letter-spacing:.05em;text-transform:uppercase}}
+@media print{.band{padding:24px 28px}.card,.hall .card,.flow .card,tr{break-inside:avoid}.annex{break-before:page}}
+</style></head><body>
+<div class="sky"><section class="band"><div class="wrap">
+<header class="top"><div class="logo">WE ARE<span>.</span></div><span class="meta">// DIAGNÓSTICO DE MEDICIÓN · ${esc(dateText)}</span></header>
+<div class="hud" style="margin-top:28px">[ EVENTOS GA4 · ${esc(site.toUpperCase())} · ${esc(PROFILES[profile].label.toUpperCase())} ]</div>
+<h1>${ins.title}</h1>
+<p class="lead">${esc(ins.lead)}</p>
+<div class="stats">
+  <div class="card core"><div class="num o">${ins.counts.criticalOk}/${ins.counts.critical}</div><small>eventos clave que se miden bien</small></div>
+  <div class="card"><div class="num">${ins.counts.issues}</div><small>eventos que faltan, fallan o llegan incompletos</small></div>
+  <div class="card"><div class="num">${ins.counts.pending}</div><small>eventos que no se pudieron probar en este recorrido</small></div>
+</div>
+<div class="flow">
+${ins.phases.map((ph, i) => `<div class="card${ph.light === 'bad' ? ' alerta' : ''}"><div class="pn">${String(i + 1).padStart(2, '0')}</div><h3>${esc(ph.title)}</h3><p>${esc(ph.text)} ${esc(ph.detail)}</p><span class="light ${LIGHT_LABEL[ph.light]}">${esc(ph.status)}</span></div>`).join('')}
+</div>
+</div></section></div>
+
+<section class="band"><div class="wrap">
+<div class="hud">[ LO QUE ENCONTRAMOS ]</div>
+<h2>${ins.findings.filter(f => f.light === 'bad').length ? 'Lo que hay que resolver primero' : 'Lo que conviene mejorar'}</h2>
+<div class="hall">
+${ins.findings.map((f, i) => `<div class="card${i === 0 && f.light === 'bad' ? ' core' : ''}"><span class="light ${LIGHT_LABEL[f.light]}">${String(i + 1).padStart(2, '0')} · ${esc(f.tag)}</span><h3>${esc(f.title)}</h3><p>${esc(f.text)}</p>${f.who ? `<div class="who">// ${esc(f.who.toUpperCase())}</div>` : ''}</div>`).join('')}
+</div>
+</div></section>
+
+<section class="band"><div class="wrap grid2">
+<div>
+<div class="hud">[ PRÓXIMOS PASOS ]</div>
+<h2>Qué proponemos hacer</h2>
+<ol class="steps">${ins.steps.map(s => `<li><span>${esc(s)}</span></li>`).join('') || '<li><span>Mantener la medición actual y repetir este diagnóstico después de cada cambio en el sitio.</span></li>'}</ol>
+<p style="font-size:15px;color:var(--muted);margin-top:12px">No se hace ningún cambio en el sitio sin OK de la marca.</p>
+</div>
+<div>
+<div class="hud">[ CÓMO SE HIZO ]</div>
+<h2>Un recorrido real por el sitio</h2>
+<p>Recorrimos ${esc(site)} como lo haría una persona${profile === 'leads' ? ', hasta abrir el formulario de contratación sin enviarlo' : ', hasta iniciar la compra sin pagar'}, y registramos cada evento que llegó a Google Analytics 4. También revisamos lo configurado en Google Tag Manager.</p>
+<p>${session.test?.finishedAt ? 'Incluye una prueba autorizada por la marca.' : (profile === 'leads' ? 'El envío del formulario solo se confirma con un envío de prueba autorizado.' : 'La compra solo se confirma con una compra de prueba autorizada.')}</p>
+</div>
+</div></section>
+
+<section class="band annex"><div class="wrap">
+<div class="hud">[ ANEXO TÉCNICO ]</div>
+<h2>Detalle por evento</h2>
+<p>Estados: Correcto (llegó con los datos clave), Parcial (llegó incompleto o no salió del sitio), Con errores, No detectado (el recorrido pasó por ese paso y no apareció) y No verificable (el recorrido no llegó a ese paso).</p>
 ${tiers}
-${result.others.length ? `<h2>Otros eventos enviados a GA4</h2><p>${esc(result.others.join(', '))}</p>` : ''}
-<h2>Etiquetas</h2>${(session.uaIds || []).length ? `<p>Universal Analytics todavía cargado: ${esc(session.uaIds.join(', '))}. Ya no recibe datos: conviene quitarlo.</p>` : ''}<p>Propiedades GA4 que reciben datos: ${esc(session.gaIds.filter(id => /^G-/.test(id)).join(', ') || 'ninguna')}</p>${gtm || '<p>No se detectó un contenedor GTM.</p>'}
-<h2>Recorrido</h2><ul>${steps}</ul>
-<p><small>Purchase, envío, pago y el envío de formularios solo se verifican con una prueba autorizada por el cliente. El informe muestra lo que se observó en este navegador durante el recorrido.</small></p>
+${result.others.length ? `<h3>Otros eventos enviados a GA4</h3><p><code>${esc(result.others.join(', '))}</code></p>` : ''}
+<h3>Etiquetas</h3>
+<ul class="plain">
+<li><b>Propiedades GA4:</b> ${esc(session.gaIds.filter(id => /^G-/.test(id)).join(', ') || 'ninguna recibió datos')}</li>
+${(session.uaIds || []).length ? `<li><b>Universal Analytics:</b> ${esc(session.uaIds.join(', '))} (ya no recibe datos)</li>` : ''}
+${gtm || '<li>No se detectó un contenedor de Google Tag Manager.</li>'}
+</ul>
+<h3>Recorrido</h3>
+<ul class="plain">${steps}</ul>
+</div></section>
+
+<footer class="band"><div class="wrap">
+<span>WE ARE · Diagnóstico de medición digital</span>
+<span class="meta">// FUENTE: RECORRIDO CON LA EXTENSIÓN DE EVENTOS GA4 · ${esc(date.toLocaleString('es-AR'))}${session.journey?.platform ? ` · ${esc(session.journey.platform.toUpperCase())}` : ''}</span>
+</div></footer>
 </body></html>`;
 }

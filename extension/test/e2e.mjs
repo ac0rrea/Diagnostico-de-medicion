@@ -44,12 +44,13 @@ try {
     if (session && !session.journey.running && session.journey.message) break;
   }
   const { evaluate } = await import('../lib/baseline.js');
-  const { configuredEvents, skippedNotes, textSummary } = await import('../lib/report.js');
+  const { configuredEvents, skippedNotes, textSummary, htmlReport } = await import('../lib/report.js');
   const result = evaluate({ hits: session.hits, dl: session.dl, configured: configuredEvents(session), covered: new Set(session.covered), profile: session.profile || 'ecommerce', testSince: session.test?.since || 0, skipped: skippedNotes(session) });
   if (!realUrl) console.log('HITS', session.hits.map(h => h.name).join(','), '\nDL', session.dl.map(h => h.name).join(','), '\nSERVER', hits.map(h => h.body.split('&')[0]).join(','));
   console.log(session.journey.message);
   console.log(session.log.map(l => l.text).join('\n'));
   console.log('\n' + textSummary(session, result));
+  if (process.argv.includes('--report')) fs.writeFileSync(process.argv[process.argv.indexOf('--report') + 1], htmlReport(session, result));
   const by = Object.fromEntries(result.rows.map(r => [r.name, r.state]));
   const expected = { view_item: 'Correcto', add_to_cart: 'Parcial', begin_checkout: 'Correcto', purchase: 'No verificable', view_item_list: 'Correcto', select_item: 'Correcto', search: 'Parcial', view_cart: 'No detectado', remove_from_cart: 'Correcto', select_promotion: 'Correcto' };
   const wrong = realUrl ? [] : Object.entries(expected).filter(([k, v]) => by[k] !== v);
