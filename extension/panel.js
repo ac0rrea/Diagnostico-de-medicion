@@ -56,6 +56,10 @@ function render(tab) {
   $('advance-forms').checked = session.options?.advanceForms !== false;
   $('submit-forms').checked = !!session.options?.submitForms;
   $('submit-forms').disabled = session.options?.advanceForms === false;
+  $('shop-row').hidden = profile !== 'ecommerce';
+  $('checkout-test').checked = session.options?.checkoutTest !== false;
+  $('purchase-test').checked = !!session.options?.purchaseTest;
+  $('purchase-test').disabled = session.options?.checkoutTest === false;
   lastResult = result;
   const anyData = session.hits.length || session.dl.length || session.covered.length;
   const level = anyData ? result.alert : 'pendiente';
@@ -240,6 +244,11 @@ $('advance-forms').addEventListener('change', e => send({ type: 'option', key: '
 $('submit-forms').addEventListener('change', e => {
   if (e.target.checked && !confirm('Se va a enviar cada formulario con datos de prueba. Crea solicitudes reales en el sistema del cliente. ¿El cliente está avisado?')) { e.target.checked = false; return; }
   send({ type: 'option', key: 'submitForms', value: e.target.checked });
+});
+$('checkout-test').addEventListener('change', e => send({ type: 'option', key: 'checkoutTest', value: e.target.checked }));
+$('purchase-test').addEventListener('change', e => {
+  if (e.target.checked && !confirm('Se va a hacer una compra real con datos de prueba (transferencia o efectivo, nunca tarjeta). Crea un pedido en la tienda que después hay que cancelar. ¿El cliente está avisado?')) { e.target.checked = false; return; }
+  send({ type: 'option', key: 'purchaseTest', value: e.target.checked });
 });
 $('btn-test-start').addEventListener('click', () => {
   const leads = (session?.profile || 'ecommerce') === 'leads';

@@ -63,7 +63,9 @@ const plain = r => (currentProfile === 'leads' && PLAIN_LEADS[r.name]) || PLAIN[
 const why = name => (currentProfile === 'leads' && WHY_LEADS[name]) || WHY[name] || '';
 const list = arr => arr.length <= 1 ? arr.join('') : `${arr.slice(0, -1).join(', ')} y ${arr[arr.length - 1]}`;
 
-function phaseSummary(rows) {
+function phaseSummary(allRows) {
+  // Las sugerencias opcionales no cambian el estado de una fase, salvo que sea lo único que hay.
+  const rows = allRows.some(r => r.tier !== 'sugerencia') ? allRows.filter(r => r.tier !== 'sugerencia') : allRows;
   const worst = [...rows].sort((a, b) => RANK[a.state] - RANK[b.state])[0];
   const ok = rows.filter(r => r.state === 'Correcto').length;
   const tested = rows.filter(r => r.state !== 'No verificable' && r.state !== 'Pendiente').length;
@@ -84,7 +86,8 @@ function phaseSummary(rows) {
 export function buildInsights(session, result) {
   const profile = session.profile || 'ecommerce';
   currentProfile = profile;
-  const rows = result.rows;
+  // Las sugerencias opcionales (favoritos, cuentas, promociones) no entran en el veredicto.
+  const rows = result.rows.filter(r => r.tier !== 'sugerencia');
   const by = Object.fromEntries(rows.map(r => [r.name, r]));
   const critical = rows.filter(r => r.tier === 'critico');
   const site = session.origin.replace(/^https?:\/\/(www\.)?/, '');
