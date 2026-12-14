@@ -101,7 +101,7 @@ export function htmlReport(session, result) {
   const site = session.origin.replace(/^https?:\/\/(www\.)?/, '');
   const profile = session.profile || 'ecommerce';
 
-  const tiers = Object.entries(TIERS).map(([tier, info]) => `
+  const tiers = Object.entries(TIERS).filter(([tier]) => result.rows.some(r => r.tier === tier)).map(([tier, info]) => `
     <h3>${esc(info.label)} <span class="meta">· si faltan: ${esc(info.alert.toLowerCase())}</span></h3>
     <div class="scroll"><table class="stack"><thead><tr><th>Evento</th><th>Estado</th><th>GA4</th><th>dataLayer</th><th>GTM</th><th>Detalle</th></tr></thead><tbody>
     ${result.rows.filter(r => r.tier === tier).map(r => `<tr><td data-l="Evento">${r.label !== r.name ? `${esc(r.label)}<br>` : ''}<code>${esc(r.name)}</code></td>
@@ -109,13 +109,21 @@ export function htmlReport(session, result) {
       <td data-l="GA4" class="n">${r.sentCount ? `Sí (${r.sentCount})` : 'No'}</td><td data-l="dataLayer" class="n">${r.inDataLayer ? 'Sí' : 'No'}</td>
       <td data-l="GTM" class="n">${r.inGtm ? 'Configurado' : '-'}</td><td data-l="Detalle">${esc(r.notes.join(' '))}</td></tr>`).join('')}
     </tbody></table></div>`).join('');
-  const gtm = Object.entries(session.gtm || {}).map(([id, c]) => `<li><b>${esc(id)}</b> ${c.status === 'ok'
-    ? `· versión ${esc(c.version)} · eventos GA4 configurados: ${esc((c.events || []).map(e => e.name + (e.paused ? ' (pausado)' : '')).join(', ') || 'ninguno')}`
-    : esc(c.error || c.status)}</li>`).join('');
-  const steps = stepsOf(session).map(s => {
+  const tagCards = [
+    ...session.gaIds.filter(id => /^G-/.test(id)).map(id => `<div class="card"><div class="kind">GOOGLE ANALYTICS 4</div><div class="tid">${esc(id)}</div><span class="light l-ok">Recibe datos</span></div>`),
+    ...(session.uaIds || []).map(id => `<div class="card"><div class="kind">UNIVERSAL ANALYTICS</div><div class="tid">${esc(id)}</div><span class="light l-warn">Ya no recibe datos: conviene quitarla</span></div>`),
+    ...Object.entries(session.gtm || {}).map(([id, c]) => `<div class="card"><div class="kind">GOOGLE TAG MANAGER</div><div class="tid">${esc(id)}</div>${c.status === 'ok'
+      ? `<span class="light l-ok">Versión ${esc(c.version)}</span><div class="chips">${(c.events || []).map(e => `<span class="${e.paused ? 'off' : ''}">${esc(e.name)}</span>`).join('') || '<span>sin eventos GA4</span>'}</div>`
+      : `<span class="light l-warn">${esc(c.error || c.status)}</span>`}</div>`)
+  ];
+  if (!session.gaIds.some(id => /^G-/.test(id))) tagCards.unshift('<div class="card"><div class="kind">GOOGLE ANALYTICS 4</div><div class="tid">—</div><span class="light l-bad">Ninguna propiedad recibió datos</span></div>');
+  if (!Object.keys(session.gtm || {}).length) tagCards.push('<div class="card"><div class="kind">GOOGLE TAG MANAGER</div><div class="tid">—</div><span class="light l-idle">No se detectó un contenedor</span></div>');
+  const steps = stepsOf(session).map((s, i) => {
     const st = session.steps[s.id];
     const done = session.covered.includes(s.id);
-    return `<li><span class="light ${done ? 'l-ok' : st?.status === 'fail' ? 'l-warn' : 'l-idle'}">${done ? 'Hecho' : st?.status === 'fail' ? 'A mano' : st?.status === 'skip' ? 'No aplica' : 'Sin hacer'}</span> <b>${esc(s.label)}</b>${st?.note ? ` · ${esc(st.note)}` : ''}</li>`;
+    const cls = done ? 'ok' : st?.status === 'fail' ? 'warn' : '';
+    const label = done ? 'Hecho' : st?.status === 'fail' ? 'A mano' : st?.status === 'skip' ? 'No aplica' : 'Sin hacer';
+    return `<li><span class="dot ${cls}">${String(i + 1).padStart(2, '0')}</span><div><b>${esc(s.label)} <span class="light ${done ? 'l-ok' : st?.status === 'fail' ? 'l-warn' : 'l-idle'}">${label}</span></b>${st?.note ? `<p>${esc(st.note)}</p>` : ''}</div></li>`;
   }).join('');
 
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -167,6 +175,33 @@ ul.sq{list-style:none;padding:0;margin:0}
 ul.sq li{position:relative;padding-left:20px;margin:0 0 10px;color:var(--soft)}
 ul.sq li::before{content:"";position:absolute;left:0;top:.62em;width:6px;height:6px;background:var(--orange)}
 ul.plain{list-style:none;padding:0;margin:0}ul.plain li{padding:8px 0;border-top:1px solid var(--line);color:var(--soft);font-size:15px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin:12px 0 8px}
+.cards .card h3{font-size:17px;margin:8px 0 2px}.cards .card p{font-size:14px;margin:6px 0 0}
+.kind{font-family:"Chakra Petch",system-ui,sans-serif;font-size:12px;letter-spacing:.08em;color:var(--orange);font-weight:600}
+.tid{font-family:"Chakra Petch",system-ui,sans-serif;font-size:22px;font-weight:600;color:var(--ink);margin:6px 0 2px;word-break:break-all}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0}
+.chips span{font-family:"Chakra Petch",system-ui,sans-serif;font-size:12px;padding:3px 8px;border:1px solid var(--line);border-radius:3px;color:var(--soft);background:rgba(255,255,255,.02)}
+.chips span.key{border-color:color-mix(in srgb,var(--orange) 60%,var(--line));color:var(--ink)}
+.chips span.off{color:var(--muted);text-decoration:line-through}
+.mini{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
+.mini div{border-top:1px solid var(--line);padding-top:8px}.mini .num{font-size:26px}.mini small{display:block;color:var(--muted);font-size:12px;line-height:1.35;margin-top:4px}
+.bars{display:grid;gap:8px;margin-top:10px}
+.bar{display:grid;grid-template-columns:minmax(120px,190px) minmax(0,1fr) 80px;gap:10px;align-items:center;font-size:13px}
+.bar code{color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar i{display:block;height:8px;border-radius:2px;background:color-mix(in srgb,var(--orange) 70%,transparent)}
+.bar span{font-family:"Chakra Petch",system-ui,sans-serif;color:var(--ink);text-align:right}
+.issues{margin-top:10px}.issues li{font-size:14px}
+.tl{list-style:none;padding:0;margin:12px 0 0;position:relative}
+.tl li{display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;padding:0 0 14px;position:relative}
+.tl li::after{content:"";position:absolute;left:21px;top:30px;bottom:2px;width:1px;background:var(--line)}
+.tl li:last-child::after{display:none}
+.tl .dot{width:42px;height:28px;display:grid;place-items:center;border:1px solid var(--line);border-radius:3px;font-family:"Chakra Petch",system-ui,sans-serif;font-size:13px;font-weight:600;color:var(--muted)}
+.tl .dot.ok{border-color:var(--ok);color:var(--ok)}.tl .dot.no,.tl .dot.bad{border-color:var(--orange);color:var(--orange)}.tl .dot.maybe,.tl .dot.warn{border-color:var(--warn);color:var(--warn)}
+.tl b{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;color:var(--ink);font-size:15px;min-height:28px}.tl b .light{font-weight:500}.tl p{font-size:14px;margin:2px 0 0}
+.tl .chips{margin-top:6px}
+details.code summary{cursor:pointer;color:var(--orange);font-family:"Chakra Petch",system-ui,sans-serif;font-size:13px;letter-spacing:.04em;margin-top:12px}
+.spec2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
+@media(max-width:860px){.spec2{grid-template-columns:minmax(0,1fr)}.bar{grid-template-columns:minmax(0,1fr) 70px}.bar i{grid-column:1/-1;grid-row:2}}
 .fsteps{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 6px}
 .fstep{flex:1 1 130px;border:1px solid var(--line);border-radius:4px;padding:10px 12px;background:rgba(255,255,255,.02)}
 .fstep b{display:block;font-size:14px;margin:6px 0 2px;color:var(--ink)}.fstep small{display:block;color:var(--muted);font-size:12px;line-height:1.35}
@@ -233,16 +268,12 @@ ${suiteSentence(session) ? `<p>${esc(suiteSentence(session))}</p>` : ''}
 <p>Estados: Correcto (llegó con los datos clave), Parcial (llegó incompleto o no salió del sitio), Con errores, No detectado (el recorrido pasó por ese paso y no apareció) y No verificable (el recorrido no llegó a ese paso).</p>
 ${tiers}
 ${result.others.length ? `<h3>Otros eventos enviados a GA4</h3><p><code>${esc(result.others.join(', '))}</code></p>` : ''}
-<h3>Etiquetas</h3>
-<ul class="plain">
-<li><b>Propiedades GA4:</b> ${esc(session.gaIds.filter(id => /^G-/.test(id)).join(', ') || 'ninguna recibió datos')}</li>
-${(session.uaIds || []).length ? `<li><b>Universal Analytics:</b> ${esc(session.uaIds.join(', '))} (ya no recibe datos)</li>` : ''}
-${gtm || '<li>No se detectó un contenedor de Google Tag Manager.</li>'}
-</ul>
+<h3>Etiquetas detectadas en el sitio</h3>
+<div class="cards">${tagCards.join('')}</div>
 ${suiteAnnex(session)}
 ${formsAnnex(ins.forms)}
 <h3>Recorrido</h3>
-<ul class="plain">${steps}</ul>
+<ol class="tl">${steps}</ol>
 </div></section>
 
 <footer class="band"><div class="wrap">
@@ -264,21 +295,29 @@ function suiteSentence(session) {
 function suiteAnnex(session) {
   const suite = session.suite;
   if (!suite?.loadedAt) return '';
-  const esc2 = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const items = [];
+  const e = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const n = v => Number(v || 0).toLocaleString('es-AR');
+  const cards = [];
   const ga4 = suite.ga4;
   if (ga4?.property) {
-    const top = Object.entries(ga4.history || {}).sort((a, b) => b[1] - a[1]).slice(0, 20);
-    items.push(`<li><b>GA4 · ${esc2(ga4.property.name)}</b>${ga4.property.measurementId ? ` (${esc2(ga4.property.measurementId)})` : ''}. Eventos clave: ${esc2(ga4.keyEvents.join(', ') || 'ninguno')}.${ga4.purchase?.total ? ` Compras en 28 días: ${ga4.purchase.total}${ga4.purchase.withoutId ? `, ${ga4.purchase.withoutId} sin transaction_id` : ''}${ga4.purchase.withoutRevenue ? `, ${ga4.purchase.withoutRevenue} sin ingresos` : ''}.` : ''}</li>`);
-    if (top.length) items.push(`<li><b>Eventos más frecuentes en 28 días:</b> ${top.map(([n, c]) => `<code>${esc2(n)}</code> ${c.toLocaleString('es-AR')}`).join(' · ')}</li>`);
-  } else if (ga4?.error) items.push(`<li><b>GA4:</b> ${esc2(ga4.error)}</li>`);
+    const keys = ga4.keyEvents || [];
+    const top = Object.entries(ga4.history || {}).sort((a, b) => b[1] - a[1]).slice(0, 12);
+    const max = top[0]?.[1] || 1;
+    const p = ga4.purchase;
+    cards.push(`<div class="card" style="grid-column:1/-1"><div class="kind">GA4 · ÚLTIMOS 28 DÍAS</div><h3>${e(ga4.property.name)}</h3><div class="meta">${e(ga4.property.measurementId || '')}</div>
+<p>Eventos clave (conversiones):</p><div class="chips">${keys.map(k => `<span class="key">${e(k)}</span>`).join('') || '<span>ninguno</span>'}</div>
+${p?.total ? `<div class="mini"><div><div class="num">${n(p.total)}</div><small>compras</small></div><div><div class="num${p.withoutId ? ' o' : ''}">${n(p.withoutId)}</div><small>sin transaction_id</small></div><div><div class="num${p.withoutRevenue ? ' o' : ''}">${n(p.withoutRevenue)}</div><small>sin ingresos</small></div></div>` : ''}
+${top.length ? `<p style="margin-top:14px">Eventos más frecuentes:</p><div class="bars">${top.map(([name, c]) => `<div class="bar"><code>${e(name)}</code><i style="width:${Math.max(2, Math.round(c / max * 100))}%"></i><span>${n(c)}</span></div>`).join('')}</div>` : ''}</div>`);
+  } else if (ga4?.error) cards.push(`<div class="card"><div class="kind">GA4</div><span class="light l-warn">${e(ga4.error)}</span></div>`);
   for (const [id, c] of Object.entries(suite.gtm || {})) {
-    if (c.error) { items.push(`<li><b>${esc2(id)}:</b> ${esc2(c.error)}</li>`); continue; }
-    items.push(`<li><b>${esc2(id)} · ${esc2(c.name)}</b>: versión publicada ${esc2(c.versionId)}${c.versionName ? ` (${esc2(c.versionName)})` : ''}, ${c.ga4Events.length} etiquetas de eventos GA4${c.pendingChanges ? `, ${c.pendingChanges} cambio(s) sin publicar` : ''}.${c.issues.length ? ` ${c.issues.map(i => esc2(i.text)).join(' ')}` : ''}</li>`);
-    const rows = c.ga4Events.filter(e => e.eventName).slice(0, 40);
-    if (rows.length) items.push(`<li><b>Disparadores en ${esc2(id)}:</b> ${rows.map(e => `<code>${esc2(e.eventName)}</code> ← ${esc2(e.triggers.map(t => `${t.name} (${t.label})`).join(', ') || 'sin disparador')}${e.paused ? ' [pausada]' : ''}`).join(' · ')}</li>`);
+    if (c.error) { cards.push(`<div class="card"><div class="kind">TAG MANAGER</div><div class="tid">${e(id)}</div><span class="light l-warn">${e(c.error)}</span></div>`); continue; }
+    const rows = c.ga4Events.filter(x => x.eventName).slice(0, 40);
+    cards.push(`<div class="card" style="grid-column:1/-1"><div class="kind">TAG MANAGER · VERSIÓN PUBLICADA</div><h3>${e(c.name)} <span class="meta">${e(id)}</span></h3>
+<div class="mini"><div><div class="num">${e(c.versionId)}</div><small>versión publicada${c.versionName ? ` · ${e(c.versionName)}` : ''}</small></div><div><div class="num">${c.ga4Events.length}</div><small>etiquetas de eventos GA4</small></div><div><div class="num${c.pendingChanges ? ' o' : ''}">${c.pendingChanges || 0}</div><small>cambios sin publicar</small></div></div>
+${c.issues.length ? `<ul class="sq issues">${c.issues.map(i => `<li>${e(i.text)}</li>`).join('')}</ul>` : ''}
+${rows.length ? `<div class="scroll" style="margin-top:12px"><table class="stack"><thead><tr><th>Evento GA4</th><th>Disparador</th><th>Tipo</th><th>Estado</th></tr></thead><tbody>${rows.map(x => `<tr><td data-l="Evento"><code>${e(x.eventName)}</code></td><td data-l="Disparador">${e(x.triggers.map(t => t.name).join(', ') || 'sin disparador')}</td><td data-l="Tipo">${e(x.triggers.map(t => t.label).join(', ') || '-')}</td><td data-l="Estado"><span class="light ${x.paused || !x.triggers.length ? 'l-warn' : 'l-ok'}">${x.paused ? 'Pausada' : x.triggers.length ? 'Activa' : 'Sin disparador'}</span></td></tr>`).join('')}</tbody></table></div>` : ''}</div>`);
   }
-  return `<h3>Datos de la cuenta (GA4 y Tag Manager)</h3><ul class="plain">${items.join('')}</ul>`;
+  return `<h3>Datos de la cuenta (GA4 y Tag Manager)</h3><div class="cards">${cards.join('')}</div>`;
 }
 
 const escH = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -300,11 +339,13 @@ ${forms.map(f => `<div class="card"><span class="light ${f.issues.some(i => i.li
 
 function formsAnnex(forms = []) {
   if (!forms.length) return '';
+  const dot = { ok: 'ok', no: 'no', maybe: 'maybe' };
   return `<h3>Especificación para medir los formularios</h3>
 <p>${escH(forms[0].spec.rules)} Los nombres de form_name y step_name son sugeridos.</p>
-${forms.map(f => `<h3 style="font-size:16px">${escH(f.title)} · <code>${escH(f.name)}</code></h3>
-<ul class="plain">${f.rows.map(r => `<li><b>Paso ${r.n}: ${escH(r.label)}</b>${r.fieldLabels.length ? ` (${escH(r.fieldLabels.join(', '))})` : ''}. ${escH(r.note)}</li>`).join('')}
-<li><b>Eventos al abrir:</b> ${escH((f.events || []).join(', ') || 'ninguno')}${f.ga4Ids.length ? ` · GA4 ${escH(f.ga4Ids.join(', '))}` : ''} · Envío: ${escH(f.server)}</li></ul>
-<pre class="code">${f.spec.pushes.map(p => `// ${escH(p.when)}\n${escH(p.code)}`).join('\n\n')}</pre>`).join('')}
-<ul class="plain">${forms[0].spec.gtm.map(t => `<li><b>GTM:</b> ${escH(t)}</li>`).join('')}${forms[0].spec.ga4.map(t => `<li><b>GA4:</b> ${escH(t.replace(/form_name = \S+/, 'form_name'))}</li>`).join('')}</ul>`;
+${forms.map(f => `<div class="card" style="margin-top:12px"><div class="kind">FORMULARIO · ${f.rows.length} PASO${f.rows.length === 1 ? '' : 'S'}</div><h3 style="margin:8px 0 2px">${escH(f.title)}</h3><div class="meta">form_name: ${escH(f.name)}</div>
+<ol class="tl">${f.rows.map(r => `<li><span class="dot ${dot[r.state] || ''}">${String(r.n).padStart(2, '0')}</span><div><b>${escH(r.label)} <span class="light ${STEP_LIGHT[r.state][0]}">${STEP_LIGHT[r.state][1]}</span></b><p>${escH(r.note)}</p>${r.fieldLabels.length ? `<div class="chips">${r.fieldLabels.map(l => `<span>${escH(l)}</span>`).join('')}</div>` : ''}</div></li>`).join('')}</ol>
+<div class="chips"><span class="key">Al abrir: ${escH((f.events || []).join(', ') || 'ningún evento')}</span>${f.ga4Ids.map(id => `<span>GA4 ${escH(id)}</span>`).join('')}<span>Envío: ${escH(f.server)}</span></div>
+<details class="code"><summary>VER CÓDIGO PARA EL DATALAYER</summary><pre class="code">${f.spec.pushes.map(p => `// ${escH(p.when)}\n${escH(p.code)}`).join('\n\n')}</pre></details></div>`).join('')}
+<div class="spec2"><div class="card"><div class="kind">CONFIGURACIÓN EN TAG MANAGER</div><ul class="sq" style="margin-top:10px">${forms[0].spec.gtm.map(t => `<li>${escH(t)}</li>`).join('')}</ul></div>
+<div class="card"><div class="kind">CONFIGURACIÓN EN GA4</div><ul class="sq" style="margin-top:10px">${forms[0].spec.ga4.map(t => `<li>${escH(t.replace(/form_name = \S+/, 'form_name'))}</li>`).join('')}</ul></div></div>`;
 }
