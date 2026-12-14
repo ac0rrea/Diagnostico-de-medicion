@@ -284,6 +284,48 @@ $('btn-download').addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 });
 
+// Publicar el informe como link en el aplicativo (Netlify). Un link fijo por sitio: cada publicación lo actualiza.
+const APP_URL = 'https://diagnostico-de-medicion.netlify.app';
+async function publish() {
+  if (!session || !lastResult) return;
+  const { teamCode } = await chrome.storage.local.get('teamCode');
+  if (!teamCode) { $('publish-code').hidden = false; $('team-code').focus(); return; }
+  $('btn-publish').disabled = true;
+  toast('Publicando el informe…');
+  try {
+    const res = await fetch(`${APP_URL}/api/informes`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${teamCode}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ site: session.origin, html: htmlReport(session, lastResult) })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { await chrome.storage.local.remove('teamCode'); $('publish-code').hidden = false; toast('El código del equipo no coincide. Volvé a ingresarlo.'); return; }
+    if (!res.ok) { toast(data.error || 'No se pudo publicar. Probá de nuevo o descargá el informe.'); return; }
+    $('report-link').href = data.url;
+    $('report-link').textContent = data.url.replace(/^https:\/\//, '');
+    $('report-link-note').textContent = data.version > 1 ? `Versión ${data.version}: el link es el mismo de antes y ahora muestra esta versión.` : 'Cada vez que publiques este sitio, el link se actualiza con la versión nueva.';
+    $('publish-link').hidden = false;
+    await navigator.clipboard.writeText(data.url).catch(() => {});
+    toast('Informe publicado. El link quedó copiado.');
+  } catch {
+    toast('No se pudo conectar con el aplicativo. Descargá el informe y probá más tarde.');
+  } finally {
+    $('btn-publish').disabled = false;
+  }
+}
+$('btn-publish').addEventListener('click', publish);
+$('btn-code-save').addEventListener('click', async () => {
+  const code = $('team-code').value.trim();
+  if (!code) return;
+  await chrome.storage.local.set({ teamCode: code });
+  $('team-code').value = '';
+  $('publish-code').hidden = true;
+  publish();
+});
+$('btn-code-cancel').addEventListener('click', () => { $('publish-code').hidden = true; });
+$('btn-link-copy').addEventListener('click', async () => { await navigator.clipboard.writeText($('report-link').href); toast('Link copiado.'); });
+$('btn-code-forget').addEventListener('click', async () => { await chrome.storage.local.remove('teamCode'); toast('Código borrado de este Chrome.'); });
+
 let renderTimer = null;
 chrome.runtime.onMessage.addListener(msg => {
   if (msg.type !== 'update' || msg.tabId !== tabId) return;

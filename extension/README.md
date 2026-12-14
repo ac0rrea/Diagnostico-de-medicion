@@ -93,6 +93,14 @@ Configuración (una vez): proyecto de Google Cloud con Google Analytics Admin AP
 
 Pruebas: `node test/e2e.mjs --google` simula las API de Google.
 
+## Informe como link (v0.7.0)
+
+**Publicar link** sube el informe al aplicativo (diagnostico-de-medicion.netlify.app) y copia un link fijo por sitio: cada vez que se publica el mismo sitio, el link muestra la versión nueva (se guardan las últimas 10; `?v=N` abre una anterior). La primera vez pide el código del equipo, el mismo del historial del aplicativo, y lo guarda solo en ese Chrome.
+
+- El link es largo y aleatorio, no aparece en buscadores y no necesita código para verse: compartirlo solo con el equipo y la marca.
+- Requiere la variable `HISTORY_ACCESS_CODE` (16 caracteres o más) configurada en Netlify.
+- `GET /api/informes` con el código lista los informes publicados y `DELETE /api/informes?token=...` despublica uno.
+
 ## Checkout de prueba (v0.6.0, perfil E-commerce)
 
 - **Completar el checkout con datos de prueba** (prendida por defecto): contacto, dirección, primer envío y un medio de pago sin tarjeta. Marca "Envío en el checkout" y "Pago en el checkout" como hechos solo si se pudo avanzar o llegó el evento.
