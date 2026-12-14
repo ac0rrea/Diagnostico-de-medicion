@@ -135,7 +135,19 @@
       <div class="actions sticky">
         <button id="btn-copy" class="accent">Copiar resumen</button>
         <button id="btn-download" class="secondary">Descargar informe</button>
+        <button id="btn-publish" class="secondary">Publicar link</button>
         <button id="btn-reset" class="quiet">Empezar de nuevo</button>
+      </div>
+      <div id="publish-code" class="panel" hidden>
+        <p class="hint">Para publicar hace falta el código del equipo (el mismo del historial del aplicativo). Se guarda solo en este Chrome.</p>
+        <label class="field">Código del equipo <input id="team-code" type="password" autocomplete="off" maxlength="500"></label>
+        <div class="actions"><button id="btn-code-save" class="accent">Guardar y publicar</button><button id="btn-code-cancel" class="quiet">Cancelar</button></div>
+      </div>
+      <div id="publish-link" class="panel" hidden>
+        <p class="eyebrow">LINK DEL INFORME</p>
+        <p><a id="report-link" target="_blank" rel="noopener"></a></p>
+        <p class="hint" id="report-link-note"></p>
+        <div class="actions"><button id="btn-link-copy" class="secondary">Copiar link</button><button id="btn-code-forget" class="quiet">Olvidar código</button></div>
       </div>
       <p id="toast" class="hint" role="status"></p>
     </section>
