@@ -179,6 +179,10 @@ export function evaluate({ hits = [], dl = [], configured = new Set(), covered =
     } else if (covered.has(def.step)) {
       state = 'No detectado';
       if (inGtm) notes.push('Está configurado en GTM, pero no se disparó en el recorrido.');
+    } else if (skipped[def.step]) {
+      // El sitio no tiene ese paso (ej.: sin botón de WhatsApp o sin banners): no se exige el evento.
+      state = 'No aplica';
+      notes.push(skipped[def.step]);
     } else {
       state = 'No verificable';
       notes.push(def.step === 'purchase' ? 'Requiere una compra de prueba autorizada: usá "Registrar compra de prueba".'

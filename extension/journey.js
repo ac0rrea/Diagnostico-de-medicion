@@ -48,6 +48,15 @@ async function inPage(tabId, action, arg) {
   return result?.result ?? null;
 }
 
+// Frena por unos segundos las ventanas nuevas que abre la página (botones de WhatsApp con JavaScript).
+async function blockPopups(tabId) {
+  await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: () => {
+    const original = window.open;
+    window.open = () => null;
+    setTimeout(() => { window.open = original; }, 2500);
+  } }).catch(() => {});
+}
+
 async function currentUrl(tabId) {
   return (await chrome.tabs.get(tabId)).url;
 }
@@ -338,6 +347,7 @@ async function runLeads(tabId, api, { check, step, ok, fail, hitSince, gateDone 
   // WhatsApp o teléfono: se toca el botón pero se frena la apertura de la conversación.
   step('contact', 'Tocando el botón de WhatsApp o teléfono…');
   const beforeContact = await currentUrl(tabId);
+  await blockPopups(tabId);
   const contact = await inPage(tabId, 'clickContact', 'visible');
   await sleep(2500);
   // Si el sitio igual navegó a WhatsApp, se vuelve a la página de planes.
@@ -398,7 +408,10 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
   };
   const contacts = [];
   const collectContacts = async page => {
-    for (const c of (await inPage(tabId, 'contactScan').catch(() => null)) || []) {
+    let list = (await inPage(tabId, 'contactScan').catch(() => null)) || [];
+    // Los botones flotantes de chat suelen cargar unos segundos después: si todavía no apareció ninguno, se espera y se vuelve a mirar.
+    if (!list.length && !contacts.length) { await sleep(3000); list = (await inPage(tabId, 'contactScan').catch(() => null)) || []; }
+    for (const c of list) {
       const same = contacts.find(x => x.href === c.href && x.place === c.place);
       if (same) { if (!same.pages.includes(page)) same.pages.push(page); same.visible ||= c.visible; }
       else contacts.push({ ...c, pages: [page] });
@@ -455,6 +468,7 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
       const page = target.pages[0];
       await openAndWait(tabId, page, 2500);
       const ts = Date.now();
+      await blockPopups(tabId);
       const r = await inPage(tabId, 'clickContact');
       await sleep(3000);
       if (new URL(await currentUrl(tabId)).host !== new URL(page).host) await openAndWait(tabId, page, 1500);
@@ -1097,19 +1111,45 @@ function pageAction(action, arg) {
     }
     return 'contenido';
   };
-  const contacts = () => [...document.querySelectorAll('a[href], [onclick*="whatsapp" i], [onclick*="wa.me" i]')]
-    .filter(e => contactRe.test(e.getAttribute('href') || e.getAttribute('onclick') || '') || (e.tagName === 'A' && brokenPhone(e)));
+  // También dentro de shadow DOM (widgets de chat) y botones sin link (abren WhatsApp con JavaScript).
+  const deepAll = (sel, root = document, out = []) => {
+    root.querySelectorAll(sel).forEach(e => out.push(e));
+    root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) deepAll(sel, e.shadowRoot, out); });
+    return out;
+  };
+  const waWord = /whats\s?app|wa\.me|api\.whatsapp|joinchat|click-?to-?chat|wa-?(widget|button|btn|float)/i;
+  const attrsOf = e => ['class', 'id', 'aria-label', 'title', 'alt', 'src', 'data-href', 'data-url', 'data-phone', 'onclick'].map(a => (a === 'class' ? (e.className?.baseVal ?? e.className) : e.getAttribute(a)) || '').join(' ');
+  const contacts = () => {
+    const found = deepAll('a[href], [onclick*="whatsapp" i], [onclick*="wa.me" i]')
+      .filter(e => contactRe.test(e.getAttribute('href') || e.getAttribute('onclick') || '') || (e.tagName === 'A' && brokenPhone(e)));
+    // Botones o íconos de WhatsApp sin link: se toma el elemento clickeable que los contiene.
+    for (const el of deepAll('button, [role="button"], a, div, span, img, svg, i, iframe')) {
+      try {
+        if (!waWord.test(attrsOf(el)) && !(el.tagName !== 'IFRAME' && /^whats\s?app$/i.test(textOf(el)))) continue;
+        const target = el.tagName === 'IFRAME' ? el : (el.closest('a, button, [role="button"], [onclick]') || el);
+        if (found.some(f => f === target || f.contains(target) || target.contains(f))) continue;
+        if (target !== el && found.includes(target)) continue;
+        found.push(target);
+      } catch {}
+    }
+    return found.filter((e, i, arr) => arr.indexOf(e) === i);
+  };
+  const contactHref = e => e.getAttribute('href') || e.getAttribute('data-href') || e.getAttribute('src') || '';
 
   if (action === 'contactScan') {
-    return contacts().map(e => {
-      const href = e.getAttribute('href') || '';
-      return { kind: /^tel:/i.test(href) || brokenPhone(e) ? 'teléfono' : 'WhatsApp', href: href.slice(0, 120), text: textOf(e).slice(0, 40), visible: visible(e), place: placeOf(e), broken: brokenPhone(e) };
-    });
+    const out = [];
+    for (const e of contacts()) {
+      try {
+        const href = contactHref(e);
+        out.push({ kind: /^tel:/i.test(href) || brokenPhone(e) ? 'teléfono' : 'WhatsApp', href: href.slice(0, 120), text: textOf(e).slice(0, 40), visible: e.tagName === 'IFRAME' ? e.getBoundingClientRect().width > 0 : visible(e), place: e.tagName === 'IFRAME' ? 'botón flotante (widget)' : placeOf(e), broken: e.tagName === 'A' && brokenPhone(e), widget: e.tagName === 'IFRAME' });
+      } catch {}
+    }
+    return out;
   }
 
   if (action === 'clickContact') {
-    const all = contacts().filter(e => !brokenPhone(e));
-    const rank = e => (visible(e) ? 0 : 2) + (/whats|wa\.me/i.test(e.getAttribute('href') || e.getAttribute('onclick') || '') ? 0 : 1);
+    const all = contacts().filter(e => e.tagName !== 'IFRAME' && !(e.tagName === 'A' && brokenPhone(e)));
+    const rank = e => (visible(e) ? 0 : 2) + (/^tel:/i.test(e.getAttribute('href') || '') ? 1 : 0) + (contactHref(e) ? 0 : 0.5);
     const a = all.sort((x, y) => rank(x) - rank(y))[0];
     if (!a || (arg === 'visible' && !visible(a))) return { ok: false };
     // GTM y la medición mejorada escuchan en document; acá se frena la navegación después.
