@@ -1,3 +1,4 @@
+import { isLogin } from './lib/forms.js';
 // Recorrido automático: home, búsqueda, categoría, producto, agregar al carrito,
 // carrito e inicio del checkout. Nunca completa datos ni confirma una compra.
 // Si un paso falla, queda para que lo haga quien revisa (modo asistido).
@@ -444,6 +445,8 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
     await collectContacts(url);
     await sleep(2500); // etiquetas que se disparan unos segundos después de cargar
     if (!map?.ok) continue;
+    // El acceso de clientes (login) no es un formulario de captación: no se mapea ni se envía.
+    if (isLogin({ url: map.url || url, steps: map.steps })) continue;
     const cur = api.getSession(tabId);
     const samePage = h => { try { const a = new URL(h.page), b = new URL(map.url); return a.host === b.host && a.pathname === b.pathname; } catch { return false; } };
     const events = [...new Set([...(cur?.hits || []), ...(cur?.dl || [])].filter(h => (h.ts || 0) >= ts && samePage(h)).map(h => h.name))];
@@ -454,6 +457,12 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
       step('forms', `Avanzando "${(map.heading || map.title || 'formulario').slice(0, 40)}" con datos de prueba…`);
       walk = await walkForm(tabId, api, map, { check, submit: !!opts.submitForms });
       api.addLog(tabId, `${walk.stop === 'submitted' ? '✔' : '•'} ${(map.heading || map.title || '').slice(0, 40)}: llegó al paso ${walk.steps.length}${walk.stop === 'submitted' ? ' y se envió con datos de prueba' : ` (${WALK_STOP[walk.stop] || walk.stop})`}.`);
+      // Completar campos con datos de prueba también prueba form_start.
+      const typed = walk.steps.some(x => x.filled?.length) || walk.filledLast?.length;
+      if (typed && api.getSession(tabId)?.steps?.form_interact?.status !== 'ok') {
+        const seen = [...(api.getSession(tabId)?.hits || []), ...(api.getSession(tabId)?.dl || [])].some(h => h.name === 'form_start' && (h.ts || 0) >= ts - 500);
+        ok('form_interact', `Se completaron campos con datos de prueba en "${(map.heading || map.title || 'el formulario').slice(0, 40)}".${seen ? '' : ' No apareció form_start.'}`);
+      }
     }
     forms.push({ ...map, walk, template: t.key, variants: t.urls.length, entryLabels: [...t.labels].slice(0, 4), events, sentToGa4, checkedAt: Date.now() });
   }

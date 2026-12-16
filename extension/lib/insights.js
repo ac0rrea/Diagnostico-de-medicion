@@ -1,4 +1,4 @@
-import { analyzeForms } from './forms.js';
+import { analyzeForms, isLogin } from './forms.js';
 // Traduce el diagnóstico técnico a conclusiones simples para el equipo y la marca:
 // veredicto, recorrido por fases, hallazgos con su impacto y próximos pasos.
 
@@ -102,13 +102,16 @@ export function buildInsights(session, result) {
     steps.push('Cambiar el disparador de la conversión en GTM para que se active solo al enviar el formulario con éxito.');
   }
 
-  // 2. Eventos críticos que no se miden o fallan.
-  const badCritical = critical.filter(r => ['No detectado', 'Con errores'].includes(r.state) && !(r.conversion && /sin que se enviara/.test(r.notes.join(' '))));
+  // 2. Eventos críticos que no se miden o fallan. Las conversiones que GTM cuenta al cargar la página van en su propio hallazgo.
+  const realName = r => (r.notes.join(' ').match(/Se mide como ([\w-]+)/) || [])[1] || r.name;
+  const onLoad = r => /al cargar la página|vista de página|sin que se enviara/.test(r.notes.join(' '));
+  const badCritical = critical.filter(r => ['No detectado', 'Con errores'].includes(r.state) && !(r.conversion && onLoad(r)));
   for (const r of badCritical) {
-    findings.push({ light: 'bad', tag: 'Prioridad alta', title: r.state === 'No detectado' ? `No se mide la acción de ${plain(r)}` : `El evento de ${plain(r)} llega con errores`,
-      text: `${why(r.name)}${r.inGtm ? ' En Tag Manager está configurado, pero no se dispara.' : ''}${r.state === 'Con errores' ? ` Detalle: ${r.notes.join(' ')}` : ''}`,
+    const notFired = r.state === 'No detectado';
+    findings.push({ light: 'bad', tag: 'Prioridad alta', title: notFired ? `No se mide la acción de ${plain(r)}` : `El evento de ${plain(r)} llega con errores`,
+      text: `${why(r.name)}${notFired && r.inGtm ? ' En Tag Manager está configurado, pero no se dispara.' : ''}${!notFired ? ` Detalle: ${r.notes.join(' ')}` : ''}`,
       who: 'Analítica y desarrollo' });
-    steps.push(r.inGtm ? `Revisar el disparador de ${r.name} en GTM: está configurado pero no se activa.` : `Implementar el evento ${r.name} (${plain(r)}).`);
+    steps.push(notFired ? (r.inGtm ? `Revisar el disparador de ${realName(r)} en GTM: está configurado pero no se activa.` : `Implementar el evento ${r.name} (${plain(r)}).`) : `Corregir ${realName(r)} (${plain(r)}): ver el detalle en el anexo.`);
   }
 
   // 3. Eventos que llegan sin valor, moneda o productos.
@@ -141,11 +144,39 @@ export function buildInsights(session, result) {
 
   // 6. Varias propiedades o dominios.
   const ga = session.gaIds.filter(id => /^G-/.test(id));
-  const hosts = [...new Set(session.hits.map(h => { try { return new URL(h.page).host.replace(/^www\./, ''); } catch { return ''; } }).filter(Boolean))];
-  if (ga.length > 1) {
+  const hostOf = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return ''; } };
+  const byHost = {};
+  for (const h of session.hits) { const host = hostOf(h.page); if (host && /^G-/.test(h.measurementId || '')) (byHost[host] ||= new Set()).add(h.measurementId); }
+  const hosts = Object.keys(byHost);
+  const mainHost0 = hostOf(session.origin);
+  const mainSet = byHost[mainHost0] || new Set();
+  // Subdominios o sitios con propiedad propia: la que no comparten con el sitio principal.
+  const subs = hosts.filter(h => h !== mainHost0).map(h => {
+    const own = [...byHost[h]].filter(id => !mainSet.has(id));
+    const shared = [...byHost[h]].filter(id => mainSet.has(id));
+    return { h, own, shared };
+  }).filter(x => x.own.length === 1 && mainSet.size);
+  const subMixedHosts = new Set();
+  if (ga.length > 1 && subs.length) {
+    for (const x of subs) {
+      const formsHere = (session.forms || []).filter(f => hostOf(f.url) === x.h && !isLogin(f));
+      const from = formsHere.length ? ` Al formulario se llega desde ${mainHost0} y sigue en ${x.h}, así que la visita pasa de una propiedad a la otra.` : '';
+      if (x.shared.length) {
+        subMixedHosts.add(x.h);
+        findings.push({ light: 'warn', tag: 'A revisar', title: `${x.h} se mide en su propiedad y también en la del sitio principal`,
+          text: `${x.h} tiene su propia propiedad de GA4 (${x.own[0]}), pero también envía datos a la de ${mainHost0} (${list(x.shared)}).${from} En cada propiedad el recorrido queda cortado o mezclado: la visita aparece como dos personas distintas y la solicitud no se le atribuye a la campaña que la trajo.`,
+          who: 'Analítica, desarrollo y Paid Media' });
+        steps.push(`Medir ${x.h} solo en su propiedad (${x.own[0]}): sacar de ese sitio la etiqueta de ${list(x.shared)}${formsHere.length ? ', y que el formulario arranque y termine ahí, con sus pasos y su conversión en esa propiedad' : ''}.`);
+      } else {
+        findings.push({ light: 'warn', tag: 'A revisar', title: `${x.h} mide en su propia propiedad de GA4`,
+          text: `${x.h} envía a ${x.own[0]} y ${mainHost0} a ${list([...mainSet])}.${from} Si es una decisión de la marca, está bien, pero cada formulario tiene que medirse completo en una sola propiedad, desde que se abre hasta que se envía.`, who: 'Analítica y Paid Media' });
+        steps.push(`Confirmar con la marca que ${x.h} se mide en ${x.own[0]}, y medir ahí sus formularios de punta a punta, sin mezclar.`);
+      }
+    }
+  } else if (ga.length > 1) {
     findings.push({ light: 'warn', tag: 'A revisar', title: hosts.length > 1 ? 'El recorrido se mide en propiedades separadas' : 'Los datos van a más de una propiedad de GA4',
-      text: `GA4 recibe datos en ${ga.length} propiedades (${ga.join(', ')})${hosts.length > 1 ? ` desde ${list(hosts)}` : ''}. Si es el mismo recorrido de compra, la visita se corta al pasar de un sitio a otro y la conversión no se atribuye a la campaña que la trajo.`, who: 'Analítica y Paid Media' });
-    steps.push(hosts.length > 1 ? 'Unificar la medición entre dominios (misma propiedad y medición entre dominios configurada).' : 'Confirmar que todas las propiedades que reciben datos son necesarias.');
+      text: `GA4 recibe datos en ${ga.length} propiedades (${ga.join(', ')})${hosts.length > 1 ? ` desde ${list(hosts)}` : ''}. ${hosts.length > 1 ? 'Si es el mismo recorrido de compra, la visita se corta al pasar de un sitio a otro y la conversión no se atribuye a la campaña que la trajo.' : 'Cada visita puede quedar contada dos veces o repartida.'}`, who: 'Analítica y Paid Media' });
+    steps.push(hosts.length > 1 ? 'Definir con la marca una propiedad por recorrido: una sola para todo, con medición entre dominios, o una por sitio sin mezclar.' : 'Confirmar que todas las propiedades que reciben datos son necesarias.');
   }
 
   // 7. Universal Analytics.
@@ -175,9 +206,14 @@ export function buildInsights(session, result) {
       who: 'Analítica, desarrollo y Paid Media' });
     steps.push(`Medir cada paso de ${blind.length === 1 ? 'el formulario' : 'los formularios'} con un evento form_step (especificación en el anexo) y armar el embudo en GA4.`);
   }
-  const splitForms = forms.filter(f => f.issues.some(i => /otra propiedad/.test(i.text)));
-  if (splitForms.length) {
-    steps.push(`Medir ${list(splitForms.map(f => `"${f.title}"`))} en la misma propiedad de GA4 que el resto del sitio.`);
+  const mixedForms = forms.filter(f => f.issues.some(i => /repartido entre dos propiedades/.test(i.text)));
+  const mixedLeft = mixedForms.filter(f => !subMixedHosts.has(hostOf(f.url)));
+  if (mixedLeft.length) steps.push(`Medir ${list(mixedLeft.map(f => `"${f.title}"`))} en una sola propiedad de GA4, de punta a punta.`);
+  const earlyConv = forms.flatMap(f => f.issues.filter(i => /antes de enviar: cuenta como conversión/.test(i.text)).map(i => ({ f, e: i.text.split(' ')[0] })));
+  if (earlyConv.length) {
+    findings.push({ light: 'bad', tag: 'Prioridad alta', title: 'Hay conversiones que se cuentan antes del envío',
+      text: `${list(earlyConv.map(x => `${x.e} en "${x.f.title}"`))} se dispara en un paso intermedio del formulario, antes de que la persona lo envíe. Se cuentan como conversiones solicitudes que nunca se terminaron.`, who: 'Analítica y desarrollo' });
+    steps.push(`Mover ${list([...new Set(earlyConv.map(x => x.e))])} al momento en que el servidor confirma el envío.`);
   }
 
   // 8c. WhatsApp y teléfono.

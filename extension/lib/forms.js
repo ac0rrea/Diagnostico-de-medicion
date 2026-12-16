@@ -31,7 +31,11 @@ export function formTitle(form) {
  * forms: session.forms (del recorrido). hits: eventos que llegaron a GA4.
  * history: eventos de GA4 en 28 días (si se conectó la cuenta).
  */
+/** Acceso de clientes (login): no es un formulario de captación y no lleva conversión. */
+export const isLogin = form => /sign-?in|log-?in|\/auth\b|ingresar|iniciar-?sesi|mi-?cuenta/i.test(form.url || '') || (form.steps || []).some(s => (s.fields || []).some(f => f.type === 'password'));
+
 export function analyzeForms({ forms = [], hits = [], history = null, mainIds = [] }) {
+  forms = forms.filter(f => !isLogin(f));
   const stepEventsInGa4 = history ? Object.keys(history).filter(n => STEP_EVENT.test(n) && history[n] > 0) : [];
   const stepEventsSeen = [...new Set(hits.map(h => h.name).filter(n => STEP_EVENT.test(n)))];
   const stepEvents = [...new Set([...stepEventsSeen, ...stepEventsInGa4])];
@@ -86,11 +90,16 @@ export function analyzeForms({ forms = [], hits = [], history = null, mainIds = 
     if (walk && walk.stop && !['submitted', 'final'].includes(walk.stop)) issues.push({ light: 'idle', text: `La prueba llegó hasta el paso ${walk.steps.length}: ${STOP_TEXT[walk.stop] || walk.stop}${walk.errors?.length ? ` ("${walk.errors.join('", "')}")` : ''}.` });
     if (walk?.stop === 'final') issues.push({ light: 'idle', text: `Se completaron todos los pasos con datos de prueba y se frenó antes de "${walk.button || 'enviar'}".` });
     if (submitStep && rows[rows.length - 1].state !== 'ok') issues.push({ light: 'bad', text: 'Al enviar con datos de prueba no llegó ninguna conversión a GA4.' });
+    // Una conversión que se dispara en un paso intermedio cuenta gente que no terminó.
+    const early = walk ? walk.steps.filter((x, i) => i > 0 && !x.submit).flatMap(x => (x.events || []).filter(e => (LEAD_CONVERSION.test(e) || /^(generate_lead|purchase)$/.test(e)) && !/^form_(start|submit)$/.test(e) && !conversionAtLoad.includes(e)).map(e => ({ e, label: x.label }))) : [];
+    for (const { e, label } of early.filter((x, i, arr) => arr.findIndex(y => y.e === x.e) === i)) issues.push({ light: 'bad', text: `${e} se dispara al llegar a "${label}", antes de enviar: cuenta como conversión a quien no terminó el formulario.` });
     if (conversionAtLoad.length) issues.push({ light: 'bad', text: `${conversionAtLoad.join(', ')} se dispara apenas se abre el formulario, antes de completar nada: cuenta conversiones que no existieron.` });
     const blindSteps = rows.filter(r => r.n > 1 && r.state === 'no' && r.label !== 'Envío').length;
     if (multi && !stepEvents.length && (!walk || blindSteps)) issues.push({ light: 'bad', text: `Tiene ${steps.length} pasos y GA4 no recibe ningún evento entre el primero y el envío: no se puede saber en qué paso abandona la gente.` });
     const otherProps = ga4Ids.filter(id => mainIds.length && !mainIds.includes(id));
-    if (otherProps.length) issues.push({ light: 'warn', text: `Mide en otra propiedad de GA4 (${otherProps.join(', ')}) que el resto del sitio: el embudo queda partido.` });
+    const mixed = otherProps.length && ga4Ids.some(id => mainIds.includes(id));
+    if (mixed) issues.push({ light: 'warn', text: `Envía datos a la propiedad del sitio principal y a otra (${otherProps.join(', ')}): el embudo queda repartido entre dos propiedades.` });
+    else if (otherProps.length) issues.push({ light: 'idle', text: `Se mide en una propiedad propia (${otherProps.join(', ')}), distinta de la del sitio principal: todo el embudo del formulario tiene que quedar en esa propiedad.` });
     if (form.perStepServer) issues.push({ light: 'idle', text: 'Cada "Siguiente" envía los datos al servidor y carga otra página.' });
     if (form.files || form.signature) issues.push({ light: 'idle', text: `Pide ${[form.files && 'archivos (fotos)', form.signature && 'firma'].filter(Boolean).join(' y ')}: son pasos donde suele haber más abandono.` });
     const order = { bad: 0, warn: 1, idle: 2 };

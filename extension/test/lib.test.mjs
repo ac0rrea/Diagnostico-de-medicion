@@ -141,7 +141,11 @@ test('insights: veredicto y hallazgos en lenguaje simple', async () => {
   assert.match(ins.title, /sin que nadie envíe/);
   assert.equal(ins.findings[0].title, 'Las conversiones están infladas');
   assert.ok(ins.findings.some(f => /Universal Analytics/.test(f.title)));
-  assert.ok(ins.findings.some(f => /propiedades separadas/.test(f.title)));
+  assert.ok(ins.findings.some(f => f.title === 'otro.sitio.com mide en su propia propiedad de GA4'));
+  const mixed = buildInsights({ ...session, hits: [...session.hits, { name: 'page_view', page: 'https://otro.sitio.com/', measurementId: 'G-1', ts: 3, items: [] }] }, result);
+  assert.ok(mixed.findings.some(f => f.title === 'otro.sitio.com se mide en su propiedad y también en la del sitio principal'));
+  assert.ok(mixed.steps.some(s => /^Medir otro\.sitio\.com solo en su propiedad \(G-2\): sacar de ese sitio la etiqueta de G-1/.test(s)));
+  assert.ok(!ins.steps.some(s => /generate_lead/.test(s)));
   assert.equal(ins.phases.length, 5);
   assert.match(ins.steps[0], /disparador de la conversión/);
 
@@ -230,7 +234,13 @@ test('formularios: pasos sin medir, conversión al abrir y especificación', asy
   assert.ok(out[0].issues.some(i => /form_submit_venta se dispara apenas se abre/.test(i.text)));
   assert.equal(out[0].name, 'contratacion_datos_personales');
   assert.equal(out[1].name, 'app_formulario_nocliente');
-  assert.ok(out[1].issues.some(i => /otra propiedad/.test(i.text)));
+  assert.ok(out[1].issues.some(i => /propiedad propia/.test(i.text)));
+  // Un login no es un formulario de captación: no entra al mapa ni lleva generate_lead.
+  const login = { template: 'sitio.com/miflux/auth/signin', url: 'https://sitio.com/miflux/auth/signin', heading: 'Tu cuenta', variants: 1, totalSteps: 1, steps: [{ label: 'Formulario', fields: [{ label: 'E-Mail', type: 'email' }, { label: 'Contraseña', type: 'password' }] }], events: [], sentToGa4: [] };
+  assert.equal(analyzeForms({ forms: [...forms, login], hits: [], mainIds: ['G-1'] }).length, 3);
+  // Conversión en un paso intermedio.
+  const early = analyzeForms({ forms: [{ ...forms[1], walk: { steps: [{ label: 'Linea', events: [] }, { label: 'Datos', events: [] }, { label: 'Confirmación', events: ['purchase'] }], stop: 'final' } }], hits: [], mainIds: ['G-1'] });
+  assert.ok(early[0].issues.some(i => /purchase se dispara al llegar a "Confirmación"/.test(i.text)));
   assert.match(out[1].spec.pushes[1].code, /step_number: 2, step_name: 'datos_personales', total_steps: 5/);
   assert.ok(!out[2].multi);
   const withGa4 = analyzeForms({ forms, hits: [], history: { form_step: 40 } });
