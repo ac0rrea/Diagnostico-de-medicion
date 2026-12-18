@@ -141,7 +141,11 @@ test('insights: veredicto y hallazgos en lenguaje simple', async () => {
   assert.match(ins.title, /sin que nadie envíe/);
   assert.equal(ins.findings[0].title, 'Las conversiones están infladas');
   assert.ok(ins.findings.some(f => /Universal Analytics/.test(f.title)));
-  assert.ok(ins.findings.some(f => /propiedades separadas/.test(f.title)));
+  assert.ok(ins.findings.some(f => f.title === 'otro.sitio.com mide en su propia propiedad de GA4'));
+  const mixed = buildInsights({ ...session, hits: [...session.hits, { name: 'page_view', page: 'https://otro.sitio.com/', measurementId: 'G-1', ts: 3, items: [] }] }, result);
+  assert.ok(mixed.findings.some(f => f.title === 'otro.sitio.com se mide en su propiedad y también en la del sitio principal'));
+  assert.ok(mixed.steps.some(s => /^Medir otro\.sitio\.com solo en su propiedad \(G-2\): sacar de ese sitio la etiqueta de G-1/.test(s)));
+  assert.ok(!ins.steps.some(s => /generate_lead/.test(s)));
   assert.equal(ins.phases.length, 5);
   assert.match(ins.steps[0], /disparador de la conversión/);
 
@@ -177,7 +181,31 @@ test('GTM por API: conversión que se activa al cargar la página, pausadas y ca
   assert.ok(kinds.includes('conversion_on_load:form_submit_venta'));
   assert.ok(!kinds.includes('conversion_on_load:generate_lead'));
   assert.ok(kinds.includes('paused:view_item_list'));
-  assert.match(out.issues.find(i => i.kind === 'conversion_on_load').text, /Page Path contains \/contratacion/);
+  assert.match(out.issues.find(i => i.kind === 'conversion_on_load').text, /Page Path contiene \/contratacion/);
+
+  // Página de gracias: no es una conversión inflada.
+  const gracias = analyzeGtmVersion({
+    trigger: [{ triggerId: '20', name: 'Página gracias', type: 'pageview', filter: [{ type: 'startsWith', parameter: [p('arg0', '{{Page Path}}'), p('arg1', '/gracias/')] }] },
+      { triggerId: '21', name: 'Clic en contratar plan', type: 'click', filter: [{ type: 'contains', parameter: [p('arg0', '{{Click Classes}}'), p('arg1', 'button-plan')] }] }],
+    tag: [{ name: 'GA4 venta', type: 'gaawe', parameter: [p('eventName', 'form_submit_venta')], firingTriggerId: ['20'] },
+      { name: 'GA4 select', type: 'gaawe', parameter: [p('eventName', 'select_item')], firingTriggerId: ['21'] }]
+  }, { conversionPattern: pattern });
+  assert.deepEqual(gracias.issues.map(i => i.kind), ['conversion_on_thanks']);
+  const triggers = Object.fromEntries(gracias.ga4Events.map(e => [e.eventName, e.triggers]));
+  const res = evaluate({ profile: 'leads', hits: [], configured: new Set(['form_submit_venta', 'select_item']), covered: new Set(['plans', 'cta', 'form', 'submit']), testSince: 5,
+    suite: { history: { form_submit_venta: 3760, select_item: 32 }, keyEvents: ['form_submit_venta'], gtmIssues: gracias.issues, gtmTriggers: triggers } });
+  const conv = res.rows.find(r => r.conversion);
+  assert.equal(conv.state, 'Parcial');
+  assert.equal(conv.measuredAs, 'form_submit_venta');
+  assert.match(conv.notes.join(' '), /página de gracias/);
+  assert.ok(!/al cargar la página, no al completar/.test(conv.notes.join(' ')));
+  const sel = res.rows.find(r => r.name === 'select_item');
+  assert.match(sel.notes.join(' '), /Click Classes contiene button-plan/);
+  const { buildInsights } = await import('../lib/insights.js');
+  const ins = buildInsights({ origin: 'https://s.com', profile: 'leads', gaIds: ['G-1'], uaIds: [], steps: {}, covered: [], hits: [] }, res);
+  assert.ok(!ins.findings.some(f => /infladas/.test(f.title)));
+  assert.ok(ins.findings.some(f => f.title === 'El envío de prueba no registró la conversión'));
+  assert.ok(!ins.steps.some(s => /generate_lead/.test(s)));
 });
 
 test('GA4 por API: completa lo que no se pudo verificar y marca eventos clave', async () => {
@@ -230,7 +258,13 @@ test('formularios: pasos sin medir, conversión al abrir y especificación', asy
   assert.ok(out[0].issues.some(i => /form_submit_venta se dispara apenas se abre/.test(i.text)));
   assert.equal(out[0].name, 'contratacion_datos_personales');
   assert.equal(out[1].name, 'app_formulario_nocliente');
-  assert.ok(out[1].issues.some(i => /otra propiedad/.test(i.text)));
+  assert.ok(out[1].issues.some(i => /propiedad propia/.test(i.text)));
+  // Un login no es un formulario de captación: no entra al mapa ni lleva generate_lead.
+  const login = { template: 'sitio.com/miflux/auth/signin', url: 'https://sitio.com/miflux/auth/signin', heading: 'Tu cuenta', variants: 1, totalSteps: 1, steps: [{ label: 'Formulario', fields: [{ label: 'E-Mail', type: 'email' }, { label: 'Contraseña', type: 'password' }] }], events: [], sentToGa4: [] };
+  assert.equal(analyzeForms({ forms: [...forms, login], hits: [], mainIds: ['G-1'] }).length, 3);
+  // Conversión en un paso intermedio.
+  const early = analyzeForms({ forms: [{ ...forms[1], walk: { steps: [{ label: 'Linea', events: [] }, { label: 'Datos', events: [] }, { label: 'Confirmación', events: ['purchase'] }], stop: 'final' } }], hits: [], mainIds: ['G-1'] });
+  assert.ok(early[0].issues.some(i => /purchase se dispara al llegar a "Confirmación"/.test(i.text)));
   assert.match(out[1].spec.pushes[1].code, /step_number: 2, step_name: 'datos_personales', total_steps: 5/);
   assert.ok(!out[2].multi);
   const withGa4 = analyzeForms({ forms, hits: [], history: { form_step: 40 } });
@@ -244,4 +278,24 @@ test('formularios: pasos sin medir, conversión al abrir y especificación', asy
   const html = htmlReport(session, evaluate({ profile: 'leads', hits: session.hits, covered: new Set(session.covered) }));
   assert.match(html, /MAPA DE FORMULARIOS/);
   assert.match(html, /form_step/);
+});
+
+test('GTM publicado: disparadores leídos desde gtm.js', async () => {
+  const { parseGtmContainer } = await import('../lib/gtm.js');
+  const { gtmEntries } = await import('../lib/suite.js');
+  const resource = { version: '6',
+    macros: [{ function: '__u', vtp_component: 'PATH' }, { function: '__e' }, { function: '__v', vtp_name: 'gtm.elementClasses' }, { function: '__v', vtp_name: 'gtm.triggers' }],
+    predicates: [{ function: '_sw', arg0: ['macro', 0], arg1: '/gracias/' }, { function: '_eq', arg0: ['macro', 1], arg1: 'gtm.js' },
+      { function: '_cn', arg0: ['macro', 2], arg1: 'button-plan' }, { function: '_eq', arg0: ['macro', 1], arg1: 'gtm.click' },
+      { function: '_eq', arg0: ['macro', 1], arg1: 'gtm.elementVisibility' }, { function: '_re', arg0: ['macro', 3], arg1: '(^$|((^|,)9_11($|,)))' }],
+    rules: [[['if', 0, 1], ['add', 0]], [['if', 2, 3], ['add', 1]], [['if', 4, 5], ['add', 2]]],
+    tags: [{ function: '__gaawe', vtp_eventName: 'form_submit_venta' }, { function: '__gaawe', vtp_eventName: 'select_item' }, { function: '__gaawe', vtp_eventName: 'view_item_list' },
+      { function: '__evl', vtp_elementSelector: '#planes', vtp_onScreenRatio: '50', vtp_uniqueTriggerId: '9_11' }] };
+  const parsed = parseGtmContainer(`var data = {"resource": ${JSON.stringify(resource)}}`);
+  const by = Object.fromEntries(parsed.ga4Events.map(e => [e.eventName, e.triggers[0]]));
+  assert.equal(by.form_submit_venta.thanks, true);
+  assert.deepEqual(by.select_item.conditions, ['Click Classes contiene button-plan']);
+  assert.match(by.view_item_list.conditions[0], /#planes visible al 50%/);
+  const entries = gtmEntries({ gtm: { 'GTM-X': { status: 'ok', ...parsed } } });
+  assert.deepEqual(entries['GTM-X'].issues.map(i => i.kind), ['conversion_on_thanks']);
 });

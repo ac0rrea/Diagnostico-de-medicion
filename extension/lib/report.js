@@ -1,5 +1,6 @@
 import { TIERS, PROFILES, evaluate } from './baseline.js';
 import { buildInsights, LIGHT } from './insights.js';
+import { gtmEntries } from './suite.js';
 
 const stepsOf = session => PROFILES[session.profile || 'ecommerce'].steps;
 const profileLabel = session => PROFILES[session.profile || 'ecommerce'].label;
@@ -25,12 +26,14 @@ export function configuredEvents(session) {
 
 /** Lo que aportan las API de GA4 y GTM a la evaluación, si se conectaron. */
 export function suiteForEval(session) {
-  const suite = session.suite;
-  if (!suite || suite.loading) return null;
-  const ga4 = suite.ga4 && !suite.ga4.error ? suite.ga4 : null;
-  const gtmIssues = Object.values(suite.gtm || {}).flatMap(c => c.issues || []);
-  if (!ga4 && !gtmIssues.length) return null;
-  return { history: ga4?.history || null, keyEvents: ga4?.keyEvents || null, purchase: ga4?.purchase || null, gtmIssues };
+  const suite = session.suite && !session.suite.loading ? session.suite : null;
+  const ga4 = suite?.ga4 && !suite.ga4.error ? suite.ga4 : null;
+  const gtm = Object.values(gtmEntries(session));
+  const gtmIssues = gtm.flatMap(c => c.issues || []);
+  const gtmTriggers = {};
+  for (const c of gtm) for (const e of c.ga4Events || []) if (!e.paused && e.eventName) (gtmTriggers[e.eventName] ||= []).push(...(e.triggers || []));
+  if (!ga4 && !gtmIssues.length && !Object.keys(gtmTriggers).length) return null;
+  return { history: ga4?.history || null, keyEvents: ga4?.keyEvents || null, purchase: ga4?.purchase || null, gtmIssues, gtmTriggers };
 }
 
 // Dónde están los botones de WhatsApp y teléfono (ej.: "WhatsApp: encabezado en somosflux.com y botón flotante en imowi.somosflux.com").
@@ -113,7 +116,7 @@ export function htmlReport(session, result) {
     ...session.gaIds.filter(id => /^G-/.test(id)).map(id => `<div class="card"><div class="kind">GOOGLE ANALYTICS 4</div><div class="tid">${esc(id)}</div><span class="light l-ok">Recibe datos</span></div>`),
     ...(session.uaIds || []).map(id => `<div class="card"><div class="kind">UNIVERSAL ANALYTICS</div><div class="tid">${esc(id)}</div><span class="light l-warn">Ya no recibe datos: conviene quitarla</span></div>`),
     ...Object.entries(session.gtm || {}).map(([id, c]) => `<div class="card"><div class="kind">GOOGLE TAG MANAGER</div><div class="tid">${esc(id)}</div>${c.status === 'ok'
-      ? `<span class="light l-ok">Versión ${esc(c.version)}</span><div class="chips">${(c.events || []).map(e => `<span class="${e.paused ? 'off' : ''}">${esc(e.name)}</span>`).join('') || '<span>sin eventos GA4</span>'}</div>`
+      ? `<span class="light l-ok">Versión ${esc(c.version)}</span><div class="chips">${(c.events || []).map(e => `<span class="${e.paused ? 'off' : ''}">${esc(e.name)}</span>`).join('') || '<span>sin eventos GA4</span>'}</div>${(c.ga4Events || []).length ? `<ul class="trg">${c.ga4Events.slice(0, 12).map(e => `<li><code>${esc(e.eventName)}</code> ${e.triggers.length ? e.triggers.map(t => `${esc(t.label)}${t.conditions.length ? `: ${esc(t.conditions.join(' y '))}` : ''}`).join(' · ') : 'sin disparador'}</li>`).join('')}</ul>` : ''}`
       : `<span class="light l-warn">${esc(c.error || c.status)}</span>`}</div>`)
   ];
   if (!session.gaIds.some(id => /^G-/.test(id))) tagCards.unshift('<div class="card"><div class="kind">GOOGLE ANALYTICS 4</div><div class="tid">—</div><span class="light l-bad">Ninguna propiedad recibió datos</span></div>');
@@ -180,6 +183,9 @@ ul.plain{list-style:none;padding:0;margin:0}ul.plain li{padding:8px 0;border-top
 .kind{font-family:"Chakra Petch",system-ui,sans-serif;font-size:12px;letter-spacing:.08em;color:var(--orange);font-weight:600}
 .tid{font-family:"Chakra Petch",system-ui,sans-serif;font-size:22px;font-weight:600;color:var(--ink);margin:6px 0 2px;word-break:break-all}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0}
+.trg{list-style:none;margin:10px 0 0;padding:0;font-size:12.5px;line-height:1.45;color:var(--soft)}
+.trg li{margin:4px 0}
+.trg code{color:var(--ink)}
 .chips span{font-family:"Chakra Petch",system-ui,sans-serif;font-size:12px;padding:3px 8px;border:1px solid var(--line);border-radius:3px;color:var(--soft);background:rgba(255,255,255,.02)}
 .chips span.key{border-color:color-mix(in srgb,var(--orange) 60%,var(--line));color:var(--ink)}
 .chips span.off{color:var(--muted);text-decoration:line-through}
@@ -278,7 +284,7 @@ ${formsAnnex(ins.forms)}
 
 <footer class="band"><div class="wrap">
 <span>WE ARE · Diagnóstico de medición digital</span>
-<span class="meta">// FUENTE: RECORRIDO CON LA EXTENSIÓN DE EVENTOS GA4${suiteSentence(session) ? ' + API DE GA4 Y GTM' : ''} · ${esc(date.toLocaleString('es-AR'))}${session.journey?.platform ? ` · ${esc(session.journey.platform.toUpperCase())}` : ''}</span>
+<span class="meta">// FUENTE: RECORRIDO CON LA EXTENSIÓN DE EVENTOS GA4${globalThis.chrome?.runtime?.getManifest ? ` V${esc(chrome.runtime.getManifest().version)}` : ''}${suiteSentence(session) ? ' + API DE GA4 Y GTM' : ''} · ${esc(date.toLocaleString('es-AR'))}${session.journey?.platform ? ` · ${esc(session.journey.platform.toUpperCase())}` : ''}</span>
 </div></footer>
 </body></html>`;
 }
@@ -310,7 +316,11 @@ ${p?.total ? `<div class="mini"><div><div class="num">${n(p.total)}</div><small>
 ${top.length ? `<p style="margin-top:14px">Eventos más frecuentes:</p><div class="bars">${top.map(([name, c]) => `<div class="bar"><code>${e(name)}</code><i style="width:${Math.max(2, Math.round(c / max * 100))}%"></i><span>${n(c)}</span></div>`).join('')}</div>` : ''}</div>`);
   } else if (ga4?.error) cards.push(`<div class="card"><div class="kind">GA4</div><span class="light l-warn">${e(ga4.error)}</span></div>`);
   for (const [id, c] of Object.entries(suite.gtm || {})) {
-    if (c.error) { cards.push(`<div class="card"><div class="kind">TAG MANAGER</div><div class="tid">${e(id)}</div><span class="light l-warn">${e(c.error)}</span></div>`); continue; }
+    if (c.error) {
+      const ids = session.gtm?.[id]?.measurementIds || [];
+      const why = /no tiene acceso/.test(c.error) ? `La cuenta conectada no tiene acceso a este contenedor${ids.length ? ` (el que envía a ${ids.join(', ')})` : ''}. Sus etiquetas y disparadores se leyeron de la versión publicada en el sitio; para ver cambios sin publicar e historial hace falta acceso de lectura.` : c.error;
+      cards.push(`<div class="card"><div class="kind">TAG MANAGER</div><div class="tid">${e(id)}</div><span class="light l-idle">Sin acceso</span><p>${e(why)}</p></div>`); continue;
+    }
     const rows = c.ga4Events.filter(x => x.eventName).slice(0, 40);
     cards.push(`<div class="card" style="grid-column:1/-1"><div class="kind">TAG MANAGER · VERSIÓN PUBLICADA</div><h3>${e(c.name)} <span class="meta">${e(id)}</span></h3>
 <div class="mini"><div><div class="num">${e(c.versionId)}</div><small>versión publicada${c.versionName ? ` · ${e(c.versionName)}` : ''}</small></div><div><div class="num">${c.ga4Events.length}</div><small>etiquetas de eventos GA4</small></div><div><div class="num${c.pendingChanges ? ' o' : ''}">${c.pendingChanges || 0}</div><small>cambios sin publicar</small></div></div>

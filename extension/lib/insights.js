@@ -1,4 +1,5 @@
-import { analyzeForms } from './forms.js';
+import { analyzeForms, isLogin } from './forms.js';
+import { gtmEntries } from './suite.js';
 // Traduce el diagnóstico técnico a conclusiones simples para el equipo y la marca:
 // veredicto, recorrido por fases, hallazgos con su impacto y próximos pasos.
 
@@ -51,7 +52,7 @@ const PHASES = {
     { title: 'Contacto', events: ['contact'], text: 'WhatsApp y teléfono.' },
     { title: 'Contratar', events: ['select_item'], text: 'El clic en "Contratar" o "Lo quiero".' },
     { title: 'Formulario', events: ['form_start'], text: 'Empezar a completar los datos.' },
-    { title: 'Conversión', events: ['generate_lead', 'form_submit'], text: 'El envío del formulario.' }
+    { title: 'Conversión', events: ['generate_lead'], text: 'El envío del formulario.' }
   ]
 };
 
@@ -102,13 +103,26 @@ export function buildInsights(session, result) {
     steps.push('Cambiar el disparador de la conversión en GTM para que se active solo al enviar el formulario con éxito.');
   }
 
-  // 2. Eventos críticos que no se miden o fallan.
-  const badCritical = critical.filter(r => ['No detectado', 'Con errores'].includes(r.state) && !(r.conversion && /sin que se enviara/.test(r.notes.join(' '))));
+  // 2. Eventos críticos que no se miden o fallan. Las conversiones que GTM cuenta al cargar la página van en su propio hallazgo.
+  const realName = r => r.measuredAs || (r.notes.join(' ').match(/Se mide como ([\w-]+)/) || [])[1] || r.name;
+  const onLoad = r => /al cargar la página|vista de página|sin que se enviara/.test(r.notes.join(' '));
+  const thanksPage = r => r.conversion && /página de gracias/.test(r.notes.join(' '));
+  const badCritical = critical.filter(r => ['No detectado', 'Con errores'].includes(r.state) && !(r.conversion && onLoad(r)) && !thanksPage(r));
   for (const r of badCritical) {
-    findings.push({ light: 'bad', tag: 'Prioridad alta', title: r.state === 'No detectado' ? `No se mide la acción de ${plain(r)}` : `El evento de ${plain(r)} llega con errores`,
-      text: `${why(r.name)}${r.inGtm ? ' En Tag Manager está configurado, pero no se dispara.' : ''}${r.state === 'Con errores' ? ` Detalle: ${r.notes.join(' ')}` : ''}`,
+    const notFired = r.state === 'No detectado';
+    findings.push({ light: 'bad', tag: 'Prioridad alta', title: notFired ? `No se mide la acción de ${plain(r)}` : `El evento de ${plain(r)} llega con errores`,
+      text: `${why(r.name)}${notFired && r.inGtm ? ' En Tag Manager está configurado, pero no se dispara.' : ''}${!notFired ? ` Detalle: ${r.notes.join(' ')}` : ''}`,
       who: 'Analítica y desarrollo' });
-    steps.push(r.inGtm ? `Revisar el disparador de ${r.name} en GTM: está configurado pero no se activa.` : `Implementar el evento ${r.name} (${plain(r)}).`);
+    steps.push(notFired ? (r.inGtm ? `Revisar el disparador de ${realName(r)} en GTM: está configurado pero no se activa.` : `Implementar el evento ${r.name} (${plain(r)}).`) : `Corregir ${realName(r)} (${plain(r)}): ver el detalle en el anexo.`);
+  }
+
+  // 2b. La conversión se activa en la página de gracias, pero el envío de prueba no la registró.
+  for (const r of critical.filter(r => thanksPage(r) && ['Parcial', 'No detectado'].includes(r.state) && /envío de prueba (no llegó|el sitio no llegó)/.test(r.notes.join(' ')))) {
+    const n = (r.notes[0].match(/registró ([\d.]+)/) || [])[1];
+    findings.push({ light: 'warn', tag: 'A revisar', title: 'El envío de prueba no registró la conversión',
+      text: `${realName(r)} se activa al cargar la página de gracias${n ? `, y GA4 la registra (${n} en 28 días)` : ''}. En el envío de prueba no apareció: puede que el formulario probado termine en otra página, o en otro sitio con su propia medición.`,
+      who: 'Analítica' });
+    steps.push(`Confirmar que cada formulario termina en una página de gracias que active ${realName(r)} (o el evento de su propia propiedad).`);
   }
 
   // 3. Eventos que llegan sin valor, moneda o productos.
@@ -141,11 +155,39 @@ export function buildInsights(session, result) {
 
   // 6. Varias propiedades o dominios.
   const ga = session.gaIds.filter(id => /^G-/.test(id));
-  const hosts = [...new Set(session.hits.map(h => { try { return new URL(h.page).host.replace(/^www\./, ''); } catch { return ''; } }).filter(Boolean))];
-  if (ga.length > 1) {
+  const hostOf = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return ''; } };
+  const byHost = {};
+  for (const h of session.hits) { const host = hostOf(h.page); if (host && /^G-/.test(h.measurementId || '')) (byHost[host] ||= new Set()).add(h.measurementId); }
+  const hosts = Object.keys(byHost);
+  const mainHost0 = hostOf(session.origin);
+  const mainSet = byHost[mainHost0] || new Set();
+  // Subdominios o sitios con propiedad propia: la que no comparten con el sitio principal.
+  const subs = hosts.filter(h => h !== mainHost0).map(h => {
+    const own = [...byHost[h]].filter(id => !mainSet.has(id));
+    const shared = [...byHost[h]].filter(id => mainSet.has(id));
+    return { h, own, shared };
+  }).filter(x => x.own.length === 1 && mainSet.size);
+  const subMixedHosts = new Set();
+  if (ga.length > 1 && subs.length) {
+    for (const x of subs) {
+      const formsHere = (session.forms || []).filter(f => hostOf(f.url) === x.h && !isLogin(f));
+      const from = formsHere.length ? ` Al formulario se llega desde ${mainHost0} y sigue en ${x.h}, así que la visita pasa de una propiedad a la otra.` : '';
+      if (x.shared.length) {
+        subMixedHosts.add(x.h);
+        findings.push({ light: 'warn', tag: 'A revisar', title: `${x.h} se mide en su propiedad y también en la del sitio principal`,
+          text: `${x.h} tiene su propia propiedad de GA4 (${x.own[0]}), pero también envía datos a la de ${mainHost0} (${list(x.shared)}).${from} En cada propiedad el recorrido queda cortado o mezclado: la visita aparece como dos personas distintas y la solicitud no se le atribuye a la campaña que la trajo.`,
+          who: 'Analítica, desarrollo y Paid Media' });
+        steps.push(`Medir ${x.h} solo en su propiedad (${x.own[0]}): sacar de ese sitio la etiqueta de ${list(x.shared)}${formsHere.length ? ', y que el formulario arranque y termine ahí, con sus pasos y su conversión en esa propiedad' : ''}.`);
+      } else {
+        findings.push({ light: 'warn', tag: 'A revisar', title: `${x.h} mide en su propia propiedad de GA4`,
+          text: `${x.h} envía a ${x.own[0]} y ${mainHost0} a ${list([...mainSet])}.${from} Si es una decisión de la marca, está bien, pero cada formulario tiene que medirse completo en una sola propiedad, desde que se abre hasta que se envía.`, who: 'Analítica y Paid Media' });
+        steps.push(`Confirmar con la marca que ${x.h} se mide en ${x.own[0]}, y medir ahí sus formularios de punta a punta, sin mezclar.`);
+      }
+    }
+  } else if (ga.length > 1) {
     findings.push({ light: 'warn', tag: 'A revisar', title: hosts.length > 1 ? 'El recorrido se mide en propiedades separadas' : 'Los datos van a más de una propiedad de GA4',
-      text: `GA4 recibe datos en ${ga.length} propiedades (${ga.join(', ')})${hosts.length > 1 ? ` desde ${list(hosts)}` : ''}. Si es el mismo recorrido de compra, la visita se corta al pasar de un sitio a otro y la conversión no se atribuye a la campaña que la trajo.`, who: 'Analítica y Paid Media' });
-    steps.push(hosts.length > 1 ? 'Unificar la medición entre dominios (misma propiedad y medición entre dominios configurada).' : 'Confirmar que todas las propiedades que reciben datos son necesarias.');
+      text: `GA4 recibe datos en ${ga.length} propiedades (${ga.join(', ')})${hosts.length > 1 ? ` desde ${list(hosts)}` : ''}. ${hosts.length > 1 ? 'Si es el mismo recorrido de compra, la visita se corta al pasar de un sitio a otro y la conversión no se atribuye a la campaña que la trajo.' : 'Cada visita puede quedar contada dos veces o repartida.'}`, who: 'Analítica y Paid Media' });
+    steps.push(hosts.length > 1 ? 'Definir con la marca una propiedad por recorrido: una sola para todo, con medición entre dominios, o una por sitio sin mezclar.' : 'Confirmar que todas las propiedades que reciben datos son necesarias.');
   }
 
   // 7. Universal Analytics.
@@ -156,11 +198,20 @@ export function buildInsights(session, result) {
   }
 
   // 8. Recomendados que faltan.
-  const missingRec = rows.filter(r => r.tier === 'recomendado' && r.state === 'No detectado');
+  // Los que ya están en GTM pero no se activaron se revisan; los que no están, se suman.
+  const missingRec = rows.filter(r => r.tier === 'recomendado' && r.state === 'No detectado' && !r.inGtm);
+  const idleRec = rows.filter(r => ['recomendado', 'buena_practica'].includes(r.tier) && r.inGtm && (r.state === 'No detectado' || (r.state === 'Parcial' && /no se disparó en el recorrido/.test(r.notes.join(' ')))));
   if (missingRec.length) {
     findings.push({ light: 'warn', tag: 'Mejora', title: missingRec.length === 1 ? 'Falta un evento recomendado' : `Faltan ${missingRec.length} eventos recomendados`,
       text: `No se registran estas acciones: ${list(missingRec.map(plain))}. ${missingRec.map(r => why(r.name)).filter(Boolean)[0] || ''}`, who: 'Analítica' });
     steps.push(`Sumar ${list(missingRec.map(r => r.name))}.`);
+  }
+  if (idleRec.length) {
+    const ctaLabel = ((session.steps?.cta?.note || '').match(/"([^"]+)"/) || [])[1];
+    const touched = r => r.step === 'cta' && ctaLabel ? ` (se tocó "${ctaLabel}")` : '';
+    findings.push({ light: 'warn', tag: 'A revisar', title: idleRec.length === 1 ? 'Un evento configurado no se activó' : `${idleRec.length} eventos configurados no se activaron`,
+      text: `${list(idleRec.map(r => `${r.name}${touched(r)}`))} ${idleRec.length === 1 ? 'está' : 'están'} en Tag Manager, pero en el recorrido no ${idleRec.length === 1 ? 'se activó' : 'se activaron'}${idleRec.some(r => r.history > 0) ? (idleRec.length === 1 ? ', aunque GA4 lo registra en otras visitas' : ', aunque GA4 los registra en otras visitas') : ''}. Puede que el activador cubra solo algunos botones o páginas: en el anexo está la condición de cada uno.`, who: 'Analítica' });
+    steps.push(`Revisar en GTM el activador de ${list(idleRec.map(r => r.name))} para que cubra todos los botones que hacen esa acción.`);
   }
 
   // 8a. Formularios: en qué paso se mide y en cuál no.
@@ -175,9 +226,14 @@ export function buildInsights(session, result) {
       who: 'Analítica, desarrollo y Paid Media' });
     steps.push(`Medir cada paso de ${blind.length === 1 ? 'el formulario' : 'los formularios'} con un evento form_step (especificación en el anexo) y armar el embudo en GA4.`);
   }
-  const splitForms = forms.filter(f => f.issues.some(i => /otra propiedad/.test(i.text)));
-  if (splitForms.length) {
-    steps.push(`Medir ${list(splitForms.map(f => `"${f.title}"`))} en la misma propiedad de GA4 que el resto del sitio.`);
+  const mixedForms = forms.filter(f => f.issues.some(i => /repartido entre dos propiedades/.test(i.text)));
+  const mixedLeft = mixedForms.filter(f => !subMixedHosts.has(hostOf(f.url)));
+  if (mixedLeft.length) steps.push(`Medir ${list(mixedLeft.map(f => `"${f.title}"`))} en una sola propiedad de GA4, de punta a punta.`);
+  const earlyConv = forms.flatMap(f => f.issues.filter(i => /antes de enviar: cuenta como conversión/.test(i.text)).map(i => ({ f, e: i.text.split(' ')[0] })));
+  if (earlyConv.length) {
+    findings.push({ light: 'bad', tag: 'Prioridad alta', title: 'Hay conversiones que se cuentan antes del envío',
+      text: `${list(earlyConv.map(x => `${x.e} en "${x.f.title}"`))} se dispara en un paso intermedio del formulario, antes de que la persona lo envíe. Se cuentan como conversiones solicitudes que nunca se terminaron.`, who: 'Analítica y desarrollo' });
+    steps.push(`Mover ${list([...new Set(earlyConv.map(x => x.e))])} al momento en que el servidor confirma el envío.`);
   }
 
   // 8c. WhatsApp y teléfono.
@@ -201,8 +257,9 @@ export function buildInsights(session, result) {
 
   // 8b. Lo que se ve con acceso a GA4 y Tag Manager.
   const suite = session.suite?.loadedAt ? session.suite : null;
-  if (suite) {
-    const gtmOk = Object.entries(suite.gtm || {}).filter(([, c]) => !c.error);
+  const gtmAll = Object.entries(gtmEntries(session));
+  if (suite || gtmAll.length) {
+    const gtmOk = gtmAll;
     const onLoad = gtmOk.flatMap(([, c]) => c.issues.filter(i => i.kind === 'conversion_on_load'));
     if (onLoad.length && !inflatedFinding(findings)) {
       findings.push({ light: 'bad', tag: 'Prioridad alta', title: 'Las conversiones están infladas',
@@ -227,7 +284,7 @@ export function buildInsights(session, result) {
         text: `${list(notKey.map(r => r.label || r.name))} se mide, pero en GA4 no está marcado como evento clave. Así no aparece como conversión en los informes ni se puede importar a Google Ads.`, who: 'Analítica y Paid Media' });
       steps.push(`Marcar ${list(notKey.map(r => r.name))} como evento clave en GA4.`);
     }
-    const p = suite.ga4?.purchase;
+    const p = suite?.ga4?.purchase;
     if (p?.total && (p.withoutId || p.withoutRevenue)) {
       findings.push({ light: 'warn', tag: 'A revisar', title: 'Hay ventas en GA4 sin número de pedido o sin monto',
         text: `En los últimos 28 días GA4 registró ${p.total.toLocaleString('es-AR')} compras${p.withoutId ? `; ${p.withoutId.toLocaleString('es-AR')} sin número de pedido` : ''}${p.withoutRevenue ? `; ${p.withoutRevenue.toLocaleString('es-AR')} sin monto` : ''}. Eso impide cruzar las ventas con la plataforma y subestima los ingresos.`, who: 'Analítica y desarrollo' });
@@ -260,7 +317,8 @@ export function buildInsights(session, result) {
   const inflated = inflatedFinding(findings);
   if (inflated) {
     title = profile === 'leads' ? 'Las conversiones se cuentan <b>sin que nadie envíe</b> el formulario' : 'Las ventas se cuentan <b>sin que nadie compre</b>';
-    lead = profile === 'leads' ? `La conversión de ${site} se dispara al abrir el formulario. Hoy los reportes muestran más solicitudes de las reales y las campañas aprenden de datos equivocados.`
+    const atOpen = rows.some(r => r.conversion && /sin que se enviara/.test(r.notes.join(' ')));
+    lead = profile === 'leads' ? `La conversión de ${site} se dispara ${atOpen ? 'al abrir el formulario' : 'al cargar una página, no al enviar el formulario'}. Hoy los reportes muestran más solicitudes de las reales y las campañas aprenden de datos equivocados.`
       : `La conversión de ${site} se dispara al cargar una página, no al terminar la compra. Hoy los reportes muestran más ventas de las reales y las campañas aprenden de datos equivocados.`;
   } else if (profile === 'leads' && blind.length) {
     title = 'No se puede ver <b>en qué paso</b> se abandonan los formularios';

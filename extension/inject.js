@@ -27,36 +27,18 @@
     send('dl', { entry: safe(plain), url: location.href, ts: Date.now() });
   };
 
-  const hookArray = arr => {
-    if (!Array.isArray(arr) || arr.__weareHooked) return arr;
-    Object.defineProperty(arr, '__weareHooked', { value: true });
-    arr.forEach(report);
-    let inner = arr.push;
-    const wrapped = function (...args) {
-      args.forEach(report);
-      return inner.apply(this, args);
-    };
-    // GTM reemplaza dataLayer.push: se guarda su función y se sigue escuchando.
-    Object.defineProperty(arr, 'push', {
-      configurable: true,
-      get: () => wrapped,
-      set: fn => { inner = fn; }
-    });
-    return arr;
+  // Se lee window.dataLayer cada 200 ms sin tocarlo: interceptar push rompía los
+  // disparadores automáticos de GTM (clics, visibilidad) en algunos sitios.
+  let seenArr = null, seen = 0;
+  const poll = () => {
+    const arr = window.dataLayer;
+    if (!Array.isArray(arr)) return;
+    if (arr !== seenArr) { seenArr = arr; seen = 0; }
+    while (seen < arr.length) report(arr[seen++]);
   };
-
-  let current = hookArray(window.dataLayer);
-  try {
-    Object.defineProperty(window, 'dataLayer', {
-      configurable: true,
-      get: () => current,
-      set: value => { current = hookArray(value); }
-    });
-  } catch (e) {
-    // Si el sitio ya bloqueó la propiedad, se revisa cada tanto.
-    const timer = setInterval(() => hookArray(window.dataLayer), 500);
-    setTimeout(() => clearInterval(timer), 20000);
-  }
+  setInterval(poll, 200);
+  window.addEventListener('pagehide', poll);
+  window.addEventListener('beforeunload', poll);
 
   const ids = () => {
     const keys = Object.keys(window.google_tag_manager || {});

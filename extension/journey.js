@@ -1,3 +1,4 @@
+import { isLogin } from './lib/forms.js';
 // Recorrido automático: home, búsqueda, categoría, producto, agregar al carrito,
 // carrito e inicio del checkout. Nunca completa datos ni confirma una compra.
 // Si un paso falla, queda para que lo haga quien revisa (modo asistido).
@@ -48,6 +49,26 @@ async function inPage(tabId, action, arg) {
   return result?.result ?? null;
 }
 
+// Frena por unos segundos las ventanas nuevas que abre la página (botones de WhatsApp con JavaScript).
+async function blockPopups(tabId) {
+  await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: () => {
+    const original = window.open;
+    window.open = () => null;
+    setTimeout(() => { window.open = original; }, 2500);
+  } }).catch(() => {});
+}
+
+// Espera hasta ms a que llegue a GA4 un evento que no sea de página (GA4 manda los eventos en tandas).
+async function waitEvents(tabId, api, since, ms) {
+  const start = Date.now();
+  const names = () => [...new Set((api.getSession(tabId)?.hits || []).filter(h => (h.ts || 0) >= since - 200 && !/^(page_view|user_engagement|scroll|session_start|first_visit)$/.test(h.name)).map(h => h.name))];
+  while (Date.now() - start < ms) {
+    if (names().length) { await sleep(800); break; }
+    await sleep(500);
+  }
+  return names();
+}
+
 async function currentUrl(tabId) {
   return (await chrome.tabs.get(tabId)).url;
 }
@@ -58,7 +79,7 @@ export async function runJourney(tabId, api) {
   running.set(tabId, job);
   const s = api.getSession(tabId);
   const origin = s?.origin;
-  const check = () => { if (job.cancelled) throw new Error('lo frenó quien revisa'); };
+  const check = () => { if (job.cancelled || api.getSession(tabId)?.test?.active) throw new Error('lo frenó quien revisa'); };
   const step = (id, message) => api.setJourney(tabId, { running: true, currentStep: id, message });
   const ok = (id, note) => { api.markStep(tabId, id, 'ok', note); api.addLog(tabId, `✔ ${note}`); };
   const fail = (id, note) => { api.markStep(tabId, id, 'fail', note); api.addLog(tabId, `✖ ${note}`); };
@@ -100,7 +121,10 @@ export async function runJourney(tabId, api) {
       let leadsError = null;
       await runLeads(tabId, api, { origin, check, step, ok, fail, hitSince, gateDone }).catch(error => { leadsError = error; });
       if (leadsError && /frenó/.test(leadsError.message)) throw leadsError;
-      await runFormMap(tabId, api, { origin, check, step, ok, fail });
+      await runFormMap(tabId, api, { origin, check, step, ok, fail }).catch(error => {
+        if (/frenó/.test(error.message)) throw error;
+        fail('forms', `El mapa de formularios se cortó (${error.message}). Volvé a correr el diagnóstico.`);
+      });
       if (leadsError) throw leadsError;
       api.setJourney(tabId, { running: false, currentStep: '', message: 'Recorrido terminado. No se envió ningún formulario.' });
       return;
@@ -314,7 +338,17 @@ async function runLeads(tabId, api, { check, step, ok, fail, hitSince, gateDone 
   else if (gate?.ok) {
     await waitForLoad(tabId, { fromUrl: url, settle: 3000 });
     ok('gate', `Localidad elegida: ${gate.label}.`);
-  } else api.markStep(tabId, 'gate', 'skip', 'El sitio no pidió elegir localidad.');
+  } else {
+    // Si el sitio recuerda la localidad de una visita anterior, el selector no aparece solo: se abre desde su botón.
+    const opener = await inPage(tabId, 'gateOpen');
+    let again = null;
+    if (opener?.ok) { await sleep(1500); again = await inPage(tabId, 'gate'); }
+    if (again?.ok) {
+      await waitForLoad(tabId, { fromUrl: url, settle: 3000 });
+      ok('gate', `Localidad elegida: ${again.label} (se abrió el selector desde "${opener.label}").`);
+    } else if (opener?.ok) ok('gate', `La localidad ya estaba elegida${opener.current ? ` (${opener.current})` : ''}; se sigue con esa.`);
+    else api.markStep(tabId, 'gate', 'skip', 'El sitio no pidió elegir localidad.');
+  }
   check();
 
   // Planes: la página actual si ya muestra planes con precio; si no, una del menú.
@@ -331,21 +365,30 @@ async function runLeads(tabId, api, { check, step, ok, fail, hitSince, gateDone 
       if (scan?.ctas >= 1 && scan?.prices >= 1) break;
     }
   }
-  if (scan?.ctas >= 1) ok('plans', `Planes en ${new URL(await currentUrl(tabId)).pathname} (${scan.ctas} botones para contratar).`);
+  if (scan?.ctas >= 1) {
+    // Se recorre la página como una persona, para que se activen los disparadores de visibilidad (ej.: view_item_list).
+    const ts = Date.now();
+    await inPage(tabId, 'revealPage').catch(() => null);
+    await waitEvents(tabId, api, ts, 8000);
+    ok('plans', `Planes en ${new URL(await currentUrl(tabId)).pathname} (${scan.ctas} botones para contratar).`);
+  }
   else { fail('plans', 'No encontré una página con planes y botones para contratar. Abrila a mano.'); throw new Error('faltan los planes'); }
   check();
 
   // WhatsApp o teléfono: se toca el botón pero se frena la apertura de la conversación.
   step('contact', 'Tocando el botón de WhatsApp o teléfono…');
   const beforeContact = await currentUrl(tabId);
+  await blockPopups(tabId);
+  const contactTs = Date.now();
   const contact = await inPage(tabId, 'clickContact', 'visible');
-  await sleep(2500);
+  // GA4 junta los eventos y los manda unos segundos después: se espera a que lleguen.
+  const contactEvents = contact?.ok ? await waitEvents(tabId, api, contactTs, 9000) : [];
   // Si el sitio igual navegó a WhatsApp, se vuelve a la página de planes.
   if (new URL(await currentUrl(tabId)).host !== new URL(beforeContact).host) {
     await chrome.tabs.update(tabId, { url: beforeContact });
     await waitForLoad(tabId, { settle: 2500 });
   }
-  if (contact?.ok) ok('contact', `Clic en ${contact.kind} (${contact.place}${contact.hidden ? ', sin poder abrir el menú' : ''}), sin abrir la conversación.`);
+  if (contact?.ok) ok('contact', `Clic en ${contact.kind} (${contact.place}${contact.hidden ? ', sin poder abrir el menú' : ''}), sin abrir la conversación.${contactEvents.length ? ` Llegó: ${contactEvents.join(', ')}.` : ' No llegó ningún evento.'}`);
   else api.markStep(tabId, 'contact', 'pending', 'No hay WhatsApp ni teléfono en esta página: se busca en el resto del sitio.');
   check();
 
@@ -398,7 +441,10 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
   };
   const contacts = [];
   const collectContacts = async page => {
-    for (const c of (await inPage(tabId, 'contactScan').catch(() => null)) || []) {
+    let list = (await inPage(tabId, 'contactScan').catch(() => null)) || [];
+    // Los botones flotantes de chat suelen cargar unos segundos después: si todavía no apareció ninguno, se espera y se vuelve a mirar.
+    if (!list.length && !contacts.length) { await sleep(3000); list = (await inPage(tabId, 'contactScan').catch(() => null)) || []; }
+    for (const c of list) {
       const same = contacts.find(x => x.href === c.href && x.place === c.place);
       if (same) { if (!same.pages.includes(page)) same.pages.push(page); same.visible ||= c.visible; }
       else contacts.push({ ...c, pages: [page] });
@@ -431,6 +477,8 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
     await collectContacts(url);
     await sleep(2500); // etiquetas que se disparan unos segundos después de cargar
     if (!map?.ok) continue;
+    // El acceso de clientes (login) no es un formulario de captación: no se mapea ni se envía.
+    if (isLogin({ url: map.url || url, steps: map.steps })) continue;
     const cur = api.getSession(tabId);
     const samePage = h => { try { const a = new URL(h.page), b = new URL(map.url); return a.host === b.host && a.pathname === b.pathname; } catch { return false; } };
     const events = [...new Set([...(cur?.hits || []), ...(cur?.dl || [])].filter(h => (h.ts || 0) >= ts && samePage(h)).map(h => h.name))];
@@ -440,7 +488,13 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
     if (opts.advanceForms !== false && (map.totalSteps > 1 || opts.submitForms)) {
       step('forms', `Avanzando "${(map.heading || map.title || 'formulario').slice(0, 40)}" con datos de prueba…`);
       walk = await walkForm(tabId, api, map, { check, submit: !!opts.submitForms });
-      api.addLog(tabId, `${walk.stop === 'submitted' ? '✔' : '•'} ${(map.heading || map.title || '').slice(0, 40)}: llegó al paso ${walk.steps.length}${walk.stop === 'submitted' ? ' y se envió con datos de prueba' : ` (${WALK_STOP[walk.stop] || walk.stop})`}.`);
+      api.addLog(tabId, `${walk.stop === 'submitted' ? '✔' : '•'} ${(map.heading || map.title || '').slice(0, 40)}: llegó al paso ${walk.steps.length}${walk.stop === 'submitted' ? ' y se envió con datos de prueba' : walk.stop === 'rejected' ? `: tocó Enviar y el sitio lo rechazó ("${(walk.errors || []).join(' ').slice(0, 120)}")` : ` (${WALK_STOP[walk.stop] || walk.stop})`}.`);
+      // Completar campos con datos de prueba también prueba form_start.
+      const typed = walk.steps.some(x => x.filled?.length) || walk.filledLast?.length;
+      if (typed && api.getSession(tabId)?.steps?.form_interact?.status !== 'ok') {
+        const seen = [...(api.getSession(tabId)?.hits || []), ...(api.getSession(tabId)?.dl || [])].some(h => h.name === 'form_start' && (h.ts || 0) >= ts - 500);
+        ok('form_interact', `Se completaron campos con datos de prueba en "${(map.heading || map.title || 'el formulario').slice(0, 40)}".${seen ? '' : ' No apareció form_start.'}`);
+      }
     }
     forms.push({ ...map, walk, template: t.key, variants: t.urls.length, entryLabels: [...t.labels].slice(0, 4), events, sentToGa4, checkedAt: Date.now() });
   }
@@ -455,8 +509,9 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
       const page = target.pages[0];
       await openAndWait(tabId, page, 2500);
       const ts = Date.now();
+      await blockPopups(tabId);
       const r = await inPage(tabId, 'clickContact');
-      await sleep(3000);
+      if (r?.ok) await waitEvents(tabId, api, ts, 9000);
       if (new URL(await currentUrl(tabId)).host !== new URL(page).host) await openAndWait(tabId, page, 1500);
       const cur = api.getSession(tabId);
       const evs = [...new Set([...(cur?.hits || []), ...(cur?.dl || [])].filter(h => (h.ts || 0) >= ts - 200).map(h => h.name).filter(n => !/^(gtm\.|page_view$|user_engagement$|scroll$)/.test(n)))];
@@ -483,7 +538,7 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
 
 export const WALK_STOP = {
   final: 'frenó antes del envío final', otp: 'pide un código de verificación', validation: 'el sitio no aceptó los datos de prueba',
-  stuck: 'no avanzó al tocar el botón', captcha: 'el sitio volvió al mismo paso sin mostrar error (probablemente el reCAPTCHA frenó la prueba automática)', no_button: 'no encontré el botón para avanzar', submitted: 'enviado', error: 'error al completar', limit: 'demasiados pasos'
+  stuck: 'no avanzó al tocar el botón', captcha: 'el sitio volvió al mismo paso sin mostrar error (probablemente el reCAPTCHA frenó la prueba automática)', no_button: 'no encontré el botón para avanzar', submitted: 'enviado', rejected: 'el sitio rechazó el envío', error: 'error al completar', limit: 'demasiados pasos'
 };
 
 // Espera a que la página termine de cargar si el clic navegó.
@@ -581,7 +636,14 @@ async function walkForm(tabId, api, map, { check, submit }) {
     const events = eventsSince(ts);
     if (r.final) {
       steps.push({ n: steps.length + 1, label: 'Envío', url: st.url, events, filled: r.filled, submit: true });
-      return { steps, stop: 'submitted', submittedAt: ts, errors: st.errors || [] };
+      // Si el sitio muestra un error al enviar (ej.: reCAPTCHA), el envío no cuenta.
+      if ((st.errors || []).length) return { steps, stop: 'rejected', submittedAt: ts, errors: st.errors };
+      return { steps, stop: 'submitted', submittedAt: ts, errors: [] };
+    }
+    // Si el clic llevó a una página de gracias, el formulario se envió en este paso.
+    if (st.url && st.url !== prev?.url && /gracias|thank|exito|success|confirmacion-ok|enviado/i.test(new URL(st.url).pathname)) {
+      steps.push({ n: steps.length + 1, label: 'Envío', url: st.url, events, filled: r.filled, submit: true });
+      return { steps, stop: 'submitted', submittedAt: ts, errors: [] };
     }
     const moved = st.url !== prev?.url || (st.label && st.label !== prev?.label) || (st.n && st.n !== prev?.n);
     if (!moved) return { steps, stop: (st.errors || []).length ? 'validation' : map.captcha ? 'captcha' : 'stuck', errors: st.errors || [], button: r.button, lastEvents: events };
@@ -680,6 +742,25 @@ function pageAction(action, arg) {
     const go = [...box.querySelectorAll('button, input[type="submit"], a')].find(e => visible(e) && /eleg|confirm|continu|aceptar|^ir$|ingresar|ver/i.test(textOf(e)));
     if (go) go.click(); else if (select.form) select.form.requestSubmit?.();
     return { ok: true, label: option.text.trim().slice(0, 60), navigates: true };
+  }
+
+  if (action === 'gateOpen') {
+    const opener = /(cambi|eleg|seleccion|eleg[ií]).{0,25}(localidad|ciudad|zona|provincia|ubicaci)|^(mi |tu )?(localidad|ciudad|zona)\b/i;
+    const cands = [...document.querySelectorAll('a, button, [role="button"], [data-toggle], [data-bs-toggle], [onclick]')].filter(e => visible(e) && (opener.test(textOf(e)) || /localidad|ciudad|location/i.test(`${e.id} ${e.className} ${e.getAttribute('data-target') || ''} ${e.getAttribute('href') || ''}`)) && textOf(e).length < 80);
+    const pick = cands.find(e => !/^https?:/.test(e.getAttribute('href') || '') || /#/.test(e.getAttribute('href') || '')) || null;
+    if (!pick) return { ok: false };
+    const current = textOf(pick).replace(opener, '').replace(/[:|]/g, '').trim().slice(0, 40);
+    pick.click();
+    return { ok: true, label: textOf(pick).slice(0, 40), current };
+  }
+
+  if (action === 'revealPage') {
+    return (async () => {
+      const step = Math.max(300, Math.round(innerHeight * 0.7));
+      for (let y = 0; y < document.documentElement.scrollHeight && y < 12000; y += step) { scrollTo(0, y); await new Promise(r => setTimeout(r, 450)); }
+      scrollTo(0, 0);
+      return { ok: true };
+    })();
   }
 
   if (action === 'leadScan') {
@@ -1097,19 +1178,45 @@ function pageAction(action, arg) {
     }
     return 'contenido';
   };
-  const contacts = () => [...document.querySelectorAll('a[href], [onclick*="whatsapp" i], [onclick*="wa.me" i]')]
-    .filter(e => contactRe.test(e.getAttribute('href') || e.getAttribute('onclick') || '') || (e.tagName === 'A' && brokenPhone(e)));
+  // También dentro de shadow DOM (widgets de chat) y botones sin link (abren WhatsApp con JavaScript).
+  const deepAll = (sel, root = document, out = []) => {
+    root.querySelectorAll(sel).forEach(e => out.push(e));
+    root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) deepAll(sel, e.shadowRoot, out); });
+    return out;
+  };
+  const waWord = /whats\s?app|wa\.me|api\.whatsapp|joinchat|click-?to-?chat|wa-?(widget|button|btn|float)/i;
+  const attrsOf = e => ['class', 'id', 'aria-label', 'title', 'alt', 'src', 'data-href', 'data-url', 'data-phone', 'onclick'].map(a => (a === 'class' ? (e.className?.baseVal ?? e.className) : e.getAttribute(a)) || '').join(' ');
+  const contacts = () => {
+    const found = deepAll('a[href], [onclick*="whatsapp" i], [onclick*="wa.me" i]')
+      .filter(e => contactRe.test(e.getAttribute('href') || e.getAttribute('onclick') || '') || (e.tagName === 'A' && brokenPhone(e)));
+    // Botones o íconos de WhatsApp sin link: se toma el elemento clickeable que los contiene.
+    for (const el of deepAll('button, [role="button"], a, div, span, img, svg, i, iframe')) {
+      try {
+        if (!waWord.test(attrsOf(el)) && !(el.tagName !== 'IFRAME' && /^whats\s?app$/i.test(textOf(el)))) continue;
+        const target = el.tagName === 'IFRAME' ? el : (el.closest('a, button, [role="button"], [onclick]') || el);
+        if (found.some(f => f === target || f.contains(target) || target.contains(f))) continue;
+        if (target !== el && found.includes(target)) continue;
+        found.push(target);
+      } catch {}
+    }
+    return found.filter((e, i, arr) => arr.indexOf(e) === i);
+  };
+  const contactHref = e => e.getAttribute('href') || e.getAttribute('data-href') || e.getAttribute('src') || '';
 
   if (action === 'contactScan') {
-    return contacts().map(e => {
-      const href = e.getAttribute('href') || '';
-      return { kind: /^tel:/i.test(href) || brokenPhone(e) ? 'teléfono' : 'WhatsApp', href: href.slice(0, 120), text: textOf(e).slice(0, 40), visible: visible(e), place: placeOf(e), broken: brokenPhone(e) };
-    });
+    const out = [];
+    for (const e of contacts()) {
+      try {
+        const href = contactHref(e);
+        out.push({ kind: /^tel:/i.test(href) || brokenPhone(e) ? 'teléfono' : 'WhatsApp', href: href.slice(0, 120), text: textOf(e).slice(0, 40), visible: e.tagName === 'IFRAME' ? e.getBoundingClientRect().width > 0 : visible(e), place: e.tagName === 'IFRAME' ? 'botón flotante (widget)' : placeOf(e), broken: e.tagName === 'A' && brokenPhone(e), widget: e.tagName === 'IFRAME' });
+      } catch {}
+    }
+    return out;
   }
 
   if (action === 'clickContact') {
-    const all = contacts().filter(e => !brokenPhone(e));
-    const rank = e => (visible(e) ? 0 : 2) + (/whats|wa\.me/i.test(e.getAttribute('href') || e.getAttribute('onclick') || '') ? 0 : 1);
+    const all = contacts().filter(e => e.tagName !== 'IFRAME' && !(e.tagName === 'A' && brokenPhone(e)));
+    const rank = e => (visible(e) ? 0 : 2) + (/^tel:/i.test(e.getAttribute('href') || '') ? 1 : 0) + (contactHref(e) ? 0 : 0.5);
     const a = all.sort((x, y) => rank(x) - rank(y))[0];
     if (!a || (arg === 'visible' && !visible(a))) return { ok: false };
     // GTM y la medición mejorada escuchan en document; acá se frena la navegación después.

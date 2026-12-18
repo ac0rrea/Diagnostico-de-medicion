@@ -67,7 +67,7 @@ const CTA_CLICK = /(select_item|select_promotion|begin_checkout|click.*(contrat|
 const CONTACT_CLICK = /(whatsapp|wpp|wa_|click_to_call|call|telefono|phone|contact)/i;
 
 export const BASELINE_LEADS = [
-  { name: 'generate_lead', label: 'Conversión del formulario', tier: 'critico', step: 'submit', params: [], pattern: LEAD_CONVERSION, conversion: true },
+  { name: 'generate_lead', label: 'Conversión del formulario', tier: 'critico', step: 'submit', params: [], pattern: LEAD_CONVERSION, conversion: true, aliases: ['purchase'] },
   { name: 'view_item_list', label: 'Vista de planes', tier: 'recomendado', step: 'plans', params: ['items'] },
   { name: 'select_item', label: 'Clic en contratar', tier: 'recomendado', step: 'cta', params: [], pattern: CTA_CLICK },
   { name: 'form_start', label: 'Inicio del formulario', tier: 'recomendado', step: 'form_interact', params: [] },
@@ -179,6 +179,14 @@ export function evaluate({ hits = [], dl = [], configured = new Set(), covered =
     } else if (covered.has(def.step)) {
       state = 'No detectado';
       if (inGtm) notes.push('Está configurado en GTM, pero no se disparó en el recorrido.');
+      if (def.step === 'submit' && testSince) {
+        const pages = [...new Set(hits.filter(h => (h.ts || 0) >= testSince).map(h => { try { const u = new URL(h.page); return `${u.host.replace(/^www\./, '')}${u.pathname}`; } catch { return ''; } }).filter(Boolean))].slice(0, 3);
+        notes.push(pages.length ? `Durante el envío de prueba llegaron datos desde ${pages.join(', ')}.` : 'Durante el envío de prueba no llegó ningún dato a GA4.');
+      }
+    } else if (skipped[def.step]) {
+      // El sitio no tiene ese paso (ej.: sin botón de WhatsApp o sin banners): no se exige el evento.
+      state = 'No aplica';
+      notes.push(skipped[def.step]);
     } else {
       state = 'No verificable';
       notes.push(def.step === 'purchase' ? 'Requiere una compra de prueba autorizada: usá "Registrar compra de prueba".'
@@ -187,8 +195,11 @@ export function evaluate({ hits = [], dl = [], configured = new Set(), covered =
       if (inGtm) notes.push(`Está configurado en GTM${custom.length ? ` (${names.filter(n => configured.has(n)).join(', ')})` : ''}.`);
     }
     let history = null;
-    if (suite) ({ state, history } = applySuite({ def, names, state, notes, suite, sentNames: sent.map(h => h.name) }));
-    return { ...def, label: def.label || def.name, state, notes, sentCount: sent.length, inDataLayer: pushed.length > 0, inGtm, history };
+    if (suite) ({ state, history } = applySuite({ def, names, state, notes, suite, sentNames: sent.map(h => h.name), tested: covered.has(def.step) }));
+    // Con qué nombre se mide de verdad (ej.: form_submit_venta en lugar de generate_lead).
+    const fromHistory = Object.keys(suite?.history || {}).filter(n => suite.history[n] > 0 && (names.includes(n) || (def.pattern && def.conversion && def.pattern.test(n) && !/^form_(start|submit)$/.test(n))));
+    const real = [...sent.map(h => h.name), ...early.map(h => h.name), ...fromHistory, ...names.filter(n => configured.has(n))].find(n => n !== def.name);
+    return { ...def, label: def.label || def.name, state, notes, sentCount: sent.length, inDataLayer: pushed.length > 0, inGtm, history, measuredAs: real || '' };
   });
   const known = new Set([...baseline.flatMap(d => [d.name, ...(d.aliases || [])]), ...usedByPattern]);
   const others = [...new Set(hits.map(h => h.name).filter(n => !known.has(n)))];
@@ -198,8 +209,10 @@ export function evaluate({ hits = [], dl = [], configured = new Set(), covered =
 const fmt = n => Number(n).toLocaleString('es-AR');
 
 // Suma lo que dicen las API de GA4 y GTM (si hay acceso) al resultado del recorrido.
-function applySuite({ def, names, state, notes, suite, sentNames }) {
-  const { history, keyEvents, purchase, gtmIssues = [] } = suite;
+function applySuite({ def, names, state, notes, suite, sentNames, tested }) {
+  const { history, keyEvents, purchase, gtmIssues = [], gtmTriggers = {} } = suite;
+  const firedNow = sentNames.length > 0;
+  const thanks = def.conversion && gtmIssues.some(i => i.kind === 'conversion_on_thanks' && (names.includes(i.event) || def.pattern?.test(i.event)));
   let total = null;
   if (history) {
     const found = names.filter(n => history[n] > 0);
@@ -210,11 +223,20 @@ function applySuite({ def, names, state, notes, suite, sentNames }) {
     if (state === 'No verificable') {
       if (total > 0) { state = 'Correcto'; notes.length = 0; notes.push(`Verificado con GA4: ${fmt(total)} en los últimos 28 días${label}. Los parámetros no se pudieron revisar en el recorrido.`); }
       else { state = 'No detectado'; notes.length = 0; notes.push('GA4 no registró este evento en los últimos 28 días.'); }
+    } else if (state === 'No detectado' && thanks && !(total > 0)) {
+      notes.length = 0;
+      notes.push('Se activa al cargar la página de gracias, y en el envío de prueba el sitio no llegó a esa página.');
+    } else if (state === 'No detectado' && total > 0 && thanks) {
+      // La conversión se activa en la página de gracias: sin llegar a esa página no puede aparecer.
+      state = 'Parcial';
+      notes.length = 0;
+      notes.push(`GA4 registró ${fmt(total)} en los últimos 28 días${label}. Se activa en la página de gracias, así que solo aparece cuando alguien termina el envío.`);
+      if (tested) notes.push('En el envío de prueba no llegó: revisar que el formulario probado termine en esa página de gracias.');
     } else if (state === 'No detectado' && total > 0) {
       state = 'Parcial';
-      notes.push(`En el recorrido no se disparó, pero GA4 registró ${fmt(total)} en los últimos 28 días${label}: se dispara solo en algunos casos.`);
+      notes.push(`En el recorrido no se disparó, pero GA4 registró ${fmt(total)} en los últimos 28 días${label}: se dispara en algunos casos y en otros no.`);
     } else if (state !== 'Pendiente') {
-      notes.push(total > 0 ? `GA4: ${fmt(total)} en los últimos 28 días${label}.` : 'GA4 no registró este evento en los últimos 28 días: lo que se vio en el recorrido podría no estar llegando a la propiedad conectada.');
+      notes.push(total > 0 ? `GA4: ${fmt(total)} en los últimos 28 días${label}.` : state === 'No detectado' ? 'GA4 tampoco lo registró en los últimos 28 días.' : 'GA4 no registró este evento en los últimos 28 días: lo que se vio en el recorrido podría no estar llegando a la propiedad conectada.');
     }
     if (def.step === 'purchase' && purchase?.total) {
       const issues = [];
@@ -226,11 +248,22 @@ function applySuite({ def, names, state, notes, suite, sentNames }) {
       }
     }
   }
+  if (!history && thanks && state === 'No detectado' && tested) {
+    notes.length = 0;
+    notes.push('Se activa al cargar la página de gracias, y en el envío de prueba el sitio no llegó a esa página.');
+  }
   if ((def.conversion || def.step === 'purchase') && keyEvents && state !== 'Pendiente') {
     const measured = [...new Set([...sentNames, ...names.filter(n => history?.[n] > 0)])];
     if (measured.length && !measured.some(n => keyEvents.includes(n))) notes.push(`No está marcado como evento clave en GA4 (${measured.join(', ')}): no cuenta como conversión en los informes.`);
   }
-  for (const issue of gtmIssues.filter(i => names.includes(i.event) || (def.pattern && def.conversion && i.kind === 'conversion_on_load' && def.pattern.test(i.event)))) {
+  // Configurado en GTM y no disparado: se muestra qué condición tiene que cumplirse.
+  if (!firedNow && !thanks && ['No detectado', 'Parcial'].includes(state)) {
+    for (const n of names) for (const t of (gtmTriggers[n] || []).slice(0, 2)) {
+      notes.push(`En GTM, ${n} se activa con "${t.name}" (${t.label.toLowerCase()}${t.conditions.length ? `: ${t.conditions.join(' y ')}` : ''}).`);
+    }
+  }
+  for (const issue of gtmIssues.filter(i => names.includes(i.event) || (def.pattern && def.conversion && /^conversion_on_/.test(i.kind) && def.pattern.test(i.event)))) {
+    if (issue.kind === 'conversion_on_thanks' && state === 'Parcial') continue; // ya está explicado arriba
     notes.push(`GTM: ${issue.text}`);
     if (issue.kind === 'conversion_on_load' && ['Correcto', 'Parcial'].includes(state)) state = 'Con errores';
   }
