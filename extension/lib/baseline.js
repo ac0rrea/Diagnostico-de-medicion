@@ -67,7 +67,7 @@ const CTA_CLICK = /(select_item|select_promotion|begin_checkout|click.*(contrat|
 const CONTACT_CLICK = /(whatsapp|wpp|wa_|click_to_call|call|telefono|phone|contact)/i;
 
 export const BASELINE_LEADS = [
-  { name: 'generate_lead', label: 'Conversión del formulario', tier: 'critico', step: 'submit', params: [], pattern: LEAD_CONVERSION, conversion: true },
+  { name: 'generate_lead', label: 'Conversión del formulario', tier: 'critico', step: 'submit', params: [], pattern: LEAD_CONVERSION, conversion: true, aliases: ['purchase'] },
   { name: 'view_item_list', label: 'Vista de planes', tier: 'recomendado', step: 'plans', params: ['items'] },
   { name: 'select_item', label: 'Clic en contratar', tier: 'recomendado', step: 'cta', params: [], pattern: CTA_CLICK },
   { name: 'form_start', label: 'Inicio del formulario', tier: 'recomendado', step: 'form_interact', params: [] },

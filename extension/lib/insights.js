@@ -52,7 +52,7 @@ const PHASES = {
     { title: 'Contacto', events: ['contact'], text: 'WhatsApp y teléfono.' },
     { title: 'Contratar', events: ['select_item'], text: 'El clic en "Contratar" o "Lo quiero".' },
     { title: 'Formulario', events: ['form_start'], text: 'Empezar a completar los datos.' },
-    { title: 'Conversión', events: ['generate_lead', 'form_submit'], text: 'El envío del formulario.' }
+    { title: 'Conversión', events: ['generate_lead'], text: 'El envío del formulario.' }
   ]
 };
 

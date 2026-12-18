@@ -640,6 +640,11 @@ async function walkForm(tabId, api, map, { check, submit }) {
       if ((st.errors || []).length) return { steps, stop: 'rejected', submittedAt: ts, errors: st.errors };
       return { steps, stop: 'submitted', submittedAt: ts, errors: [] };
     }
+    // Si el clic llevó a una página de gracias, el formulario se envió en este paso.
+    if (st.url && st.url !== prev?.url && /gracias|thank|exito|success|confirmacion-ok|enviado/i.test(new URL(st.url).pathname)) {
+      steps.push({ n: steps.length + 1, label: 'Envío', url: st.url, events, filled: r.filled, submit: true });
+      return { steps, stop: 'submitted', submittedAt: ts, errors: [] };
+    }
     const moved = st.url !== prev?.url || (st.label && st.label !== prev?.label) || (st.n && st.n !== prev?.n);
     if (!moved) return { steps, stop: (st.errors || []).length ? 'validation' : map.captcha ? 'captcha' : 'stuck', errors: st.errors || [], button: r.button, lastEvents: events };
     steps.push({ n: steps.length + 1, label: st.label || `Paso ${steps.length + 1}`, url: st.url, events, filled: r.filled });

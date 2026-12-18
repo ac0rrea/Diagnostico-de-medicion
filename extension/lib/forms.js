@@ -109,7 +109,9 @@ export function analyzeForms({ forms = [], hits = [], history = null, mainIds = 
 }
 
 /** Especificación lista para implementar: dataLayer por paso y configuración de GTM/GA4. */
-function buildSpec(name, rows, form) {
+function buildSpec(name, allRows, form) {
+  // El envío no es un paso: se mide con la conversión.
+  const rows = allRows.filter(r => r.label !== 'Envío');
   const total = rows.length;
   const pushes = rows.map(r => ({
     when: r.n === 1 ? 'Al mostrarse el formulario (paso 1)' : `Al mostrarse el paso ${r.n} (después de validar el anterior)`,
