@@ -279,3 +279,23 @@ test('formularios: pasos sin medir, conversión al abrir y especificación', asy
   assert.match(html, /MAPA DE FORMULARIOS/);
   assert.match(html, /form_step/);
 });
+
+test('GTM publicado: disparadores leídos desde gtm.js', async () => {
+  const { parseGtmContainer } = await import('../lib/gtm.js');
+  const { gtmEntries } = await import('../lib/suite.js');
+  const resource = { version: '6',
+    macros: [{ function: '__u', vtp_component: 'PATH' }, { function: '__e' }, { function: '__v', vtp_name: 'gtm.elementClasses' }, { function: '__v', vtp_name: 'gtm.triggers' }],
+    predicates: [{ function: '_sw', arg0: ['macro', 0], arg1: '/gracias/' }, { function: '_eq', arg0: ['macro', 1], arg1: 'gtm.js' },
+      { function: '_cn', arg0: ['macro', 2], arg1: 'button-plan' }, { function: '_eq', arg0: ['macro', 1], arg1: 'gtm.click' },
+      { function: '_eq', arg0: ['macro', 1], arg1: 'gtm.elementVisibility' }, { function: '_re', arg0: ['macro', 3], arg1: '(^$|((^|,)9_11($|,)))' }],
+    rules: [[['if', 0, 1], ['add', 0]], [['if', 2, 3], ['add', 1]], [['if', 4, 5], ['add', 2]]],
+    tags: [{ function: '__gaawe', vtp_eventName: 'form_submit_venta' }, { function: '__gaawe', vtp_eventName: 'select_item' }, { function: '__gaawe', vtp_eventName: 'view_item_list' },
+      { function: '__evl', vtp_elementSelector: '#planes', vtp_onScreenRatio: '50', vtp_uniqueTriggerId: '9_11' }] };
+  const parsed = parseGtmContainer(`var data = {"resource": ${JSON.stringify(resource)}}`);
+  const by = Object.fromEntries(parsed.ga4Events.map(e => [e.eventName, e.triggers[0]]));
+  assert.equal(by.form_submit_venta.thanks, true);
+  assert.deepEqual(by.select_item.conditions, ['Click Classes contiene button-plan']);
+  assert.match(by.view_item_list.conditions[0], /#planes visible al 50%/);
+  const entries = gtmEntries({ gtm: { 'GTM-X': { status: 'ok', ...parsed } } });
+  assert.deepEqual(entries['GTM-X'].issues.map(i => i.kind), ['conversion_on_thanks']);
+});

@@ -252,7 +252,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       // Compra o envío de prueba autorizado: se registra todo lo que pase hasta que termine.
       const s = sessions.get(tabId);
       if (!s) return reply({ ok: false });
-      if (msg.action === 'start') s.test = { active: true, since: Date.now() };
+      // Mientras la persona prueba a mano, el recorrido automático no puede mover la pestaña.
+      if (msg.action === 'start') { stopJourney(tabId); s.test = { active: true, since: Date.now() }; }
       else if (msg.action === 'cancel') s.test = null;
       else if (msg.action === 'finish' && s.test) {
         s.test = { ...s.test, active: false, finishedAt: Date.now() };

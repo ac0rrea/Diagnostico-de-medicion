@@ -1,4 +1,5 @@
 import { analyzeForms, isLogin } from './forms.js';
+import { gtmEntries } from './suite.js';
 // Traduce el diagnóstico técnico a conclusiones simples para el equipo y la marca:
 // veredicto, recorrido por fases, hallazgos con su impacto y próximos pasos.
 
@@ -105,7 +106,8 @@ export function buildInsights(session, result) {
   // 2. Eventos críticos que no se miden o fallan. Las conversiones que GTM cuenta al cargar la página van en su propio hallazgo.
   const realName = r => r.measuredAs || (r.notes.join(' ').match(/Se mide como ([\w-]+)/) || [])[1] || r.name;
   const onLoad = r => /al cargar la página|vista de página|sin que se enviara/.test(r.notes.join(' '));
-  const badCritical = critical.filter(r => ['No detectado', 'Con errores'].includes(r.state) && !(r.conversion && onLoad(r)));
+  const thanksPage = r => r.conversion && /página de gracias/.test(r.notes.join(' '));
+  const badCritical = critical.filter(r => ['No detectado', 'Con errores'].includes(r.state) && !(r.conversion && onLoad(r)) && !thanksPage(r));
   for (const r of badCritical) {
     const notFired = r.state === 'No detectado';
     findings.push({ light: 'bad', tag: 'Prioridad alta', title: notFired ? `No se mide la acción de ${plain(r)}` : `El evento de ${plain(r)} llega con errores`,
@@ -115,9 +117,10 @@ export function buildInsights(session, result) {
   }
 
   // 2b. La conversión se activa en la página de gracias, pero el envío de prueba no la registró.
-  for (const r of critical.filter(r => r.conversion && r.state === 'Parcial' && /página de gracias/.test(r.notes.join(' ')) && /En el envío de prueba no llegó/.test(r.notes.join(' ')))) {
+  for (const r of critical.filter(r => thanksPage(r) && ['Parcial', 'No detectado'].includes(r.state) && /envío de prueba (no llegó|el sitio no llegó)/.test(r.notes.join(' ')))) {
+    const n = (r.notes[0].match(/registró ([\d.]+)/) || [])[1];
     findings.push({ light: 'warn', tag: 'A revisar', title: 'El envío de prueba no registró la conversión',
-      text: `${realName(r)} se activa al cargar la página de gracias, y GA4 la registra (${(r.notes[0].match(/registró ([\d.]+)/) || [])[1] || 'con datos'} en 28 días). En el envío de prueba no apareció: puede que el formulario probado termine en otra página, o en otro sitio con su propia medición.`,
+      text: `${realName(r)} se activa al cargar la página de gracias${n ? `, y GA4 la registra (${n} en 28 días)` : ''}. En el envío de prueba no apareció: puede que el formulario probado termine en otra página, o en otro sitio con su propia medición.`,
       who: 'Analítica' });
     steps.push(`Confirmar que cada formulario termina en una página de gracias que active ${realName(r)} (o el evento de su propia propiedad).`);
   }
@@ -254,8 +257,9 @@ export function buildInsights(session, result) {
 
   // 8b. Lo que se ve con acceso a GA4 y Tag Manager.
   const suite = session.suite?.loadedAt ? session.suite : null;
-  if (suite) {
-    const gtmOk = Object.entries(suite.gtm || {}).filter(([, c]) => !c.error);
+  const gtmAll = Object.entries(gtmEntries(session));
+  if (suite || gtmAll.length) {
+    const gtmOk = gtmAll;
     const onLoad = gtmOk.flatMap(([, c]) => c.issues.filter(i => i.kind === 'conversion_on_load'));
     if (onLoad.length && !inflatedFinding(findings)) {
       findings.push({ light: 'bad', tag: 'Prioridad alta', title: 'Las conversiones están infladas',
@@ -280,7 +284,7 @@ export function buildInsights(session, result) {
         text: `${list(notKey.map(r => r.label || r.name))} se mide, pero en GA4 no está marcado como evento clave. Así no aparece como conversión en los informes ni se puede importar a Google Ads.`, who: 'Analítica y Paid Media' });
       steps.push(`Marcar ${list(notKey.map(r => r.name))} como evento clave en GA4.`);
     }
-    const p = suite.ga4?.purchase;
+    const p = suite?.ga4?.purchase;
     if (p?.total && (p.withoutId || p.withoutRevenue)) {
       findings.push({ light: 'warn', tag: 'A revisar', title: 'Hay ventas en GA4 sin número de pedido o sin monto',
         text: `En los últimos 28 días GA4 registró ${p.total.toLocaleString('es-AR')} compras${p.withoutId ? `; ${p.withoutId.toLocaleString('es-AR')} sin número de pedido` : ''}${p.withoutRevenue ? `; ${p.withoutRevenue.toLocaleString('es-AR')} sin monto` : ''}. Eso impide cruzar las ventas con la plataforma y subestima los ingresos.`, who: 'Analítica y desarrollo' });

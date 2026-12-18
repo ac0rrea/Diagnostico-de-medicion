@@ -79,7 +79,7 @@ export async function runJourney(tabId, api) {
   running.set(tabId, job);
   const s = api.getSession(tabId);
   const origin = s?.origin;
-  const check = () => { if (job.cancelled) throw new Error('lo frenó quien revisa'); };
+  const check = () => { if (job.cancelled || api.getSession(tabId)?.test?.active) throw new Error('lo frenó quien revisa'); };
   const step = (id, message) => api.setJourney(tabId, { running: true, currentStep: id, message });
   const ok = (id, note) => { api.markStep(tabId, id, 'ok', note); api.addLog(tabId, `✔ ${note}`); };
   const fail = (id, note) => { api.markStep(tabId, id, 'fail', note); api.addLog(tabId, `✖ ${note}`); };
@@ -338,7 +338,17 @@ async function runLeads(tabId, api, { check, step, ok, fail, hitSince, gateDone 
   else if (gate?.ok) {
     await waitForLoad(tabId, { fromUrl: url, settle: 3000 });
     ok('gate', `Localidad elegida: ${gate.label}.`);
-  } else api.markStep(tabId, 'gate', 'skip', 'El sitio no pidió elegir localidad.');
+  } else {
+    // Si el sitio recuerda la localidad de una visita anterior, el selector no aparece solo: se abre desde su botón.
+    const opener = await inPage(tabId, 'gateOpen');
+    let again = null;
+    if (opener?.ok) { await sleep(1500); again = await inPage(tabId, 'gate'); }
+    if (again?.ok) {
+      await waitForLoad(tabId, { fromUrl: url, settle: 3000 });
+      ok('gate', `Localidad elegida: ${again.label} (se abrió el selector desde "${opener.label}").`);
+    } else if (opener?.ok) ok('gate', `La localidad ya estaba elegida${opener.current ? ` (${opener.current})` : ''}; se sigue con esa.`);
+    else api.markStep(tabId, 'gate', 'skip', 'El sitio no pidió elegir localidad.');
+  }
   check();
 
   // Planes: la página actual si ya muestra planes con precio; si no, una del menú.
@@ -478,7 +488,7 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
     if (opts.advanceForms !== false && (map.totalSteps > 1 || opts.submitForms)) {
       step('forms', `Avanzando "${(map.heading || map.title || 'formulario').slice(0, 40)}" con datos de prueba…`);
       walk = await walkForm(tabId, api, map, { check, submit: !!opts.submitForms });
-      api.addLog(tabId, `${walk.stop === 'submitted' ? '✔' : '•'} ${(map.heading || map.title || '').slice(0, 40)}: llegó al paso ${walk.steps.length}${walk.stop === 'submitted' ? ' y se envió con datos de prueba' : ` (${WALK_STOP[walk.stop] || walk.stop})`}.`);
+      api.addLog(tabId, `${walk.stop === 'submitted' ? '✔' : '•'} ${(map.heading || map.title || '').slice(0, 40)}: llegó al paso ${walk.steps.length}${walk.stop === 'submitted' ? ' y se envió con datos de prueba' : walk.stop === 'rejected' ? `: tocó Enviar y el sitio lo rechazó ("${(walk.errors || []).join(' ').slice(0, 120)}")` : ` (${WALK_STOP[walk.stop] || walk.stop})`}.`);
       // Completar campos con datos de prueba también prueba form_start.
       const typed = walk.steps.some(x => x.filled?.length) || walk.filledLast?.length;
       if (typed && api.getSession(tabId)?.steps?.form_interact?.status !== 'ok') {
@@ -528,7 +538,7 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
 
 export const WALK_STOP = {
   final: 'frenó antes del envío final', otp: 'pide un código de verificación', validation: 'el sitio no aceptó los datos de prueba',
-  stuck: 'no avanzó al tocar el botón', captcha: 'el sitio volvió al mismo paso sin mostrar error (probablemente el reCAPTCHA frenó la prueba automática)', no_button: 'no encontré el botón para avanzar', submitted: 'enviado', error: 'error al completar', limit: 'demasiados pasos'
+  stuck: 'no avanzó al tocar el botón', captcha: 'el sitio volvió al mismo paso sin mostrar error (probablemente el reCAPTCHA frenó la prueba automática)', no_button: 'no encontré el botón para avanzar', submitted: 'enviado', rejected: 'el sitio rechazó el envío', error: 'error al completar', limit: 'demasiados pasos'
 };
 
 // Espera a que la página termine de cargar si el clic navegó.
@@ -626,7 +636,9 @@ async function walkForm(tabId, api, map, { check, submit }) {
     const events = eventsSince(ts);
     if (r.final) {
       steps.push({ n: steps.length + 1, label: 'Envío', url: st.url, events, filled: r.filled, submit: true });
-      return { steps, stop: 'submitted', submittedAt: ts, errors: st.errors || [] };
+      // Si el sitio muestra un error al enviar (ej.: reCAPTCHA), el envío no cuenta.
+      if ((st.errors || []).length) return { steps, stop: 'rejected', submittedAt: ts, errors: st.errors };
+      return { steps, stop: 'submitted', submittedAt: ts, errors: [] };
     }
     const moved = st.url !== prev?.url || (st.label && st.label !== prev?.label) || (st.n && st.n !== prev?.n);
     if (!moved) return { steps, stop: (st.errors || []).length ? 'validation' : map.captcha ? 'captcha' : 'stuck', errors: st.errors || [], button: r.button, lastEvents: events };
@@ -725,6 +737,16 @@ function pageAction(action, arg) {
     const go = [...box.querySelectorAll('button, input[type="submit"], a')].find(e => visible(e) && /eleg|confirm|continu|aceptar|^ir$|ingresar|ver/i.test(textOf(e)));
     if (go) go.click(); else if (select.form) select.form.requestSubmit?.();
     return { ok: true, label: option.text.trim().slice(0, 60), navigates: true };
+  }
+
+  if (action === 'gateOpen') {
+    const opener = /(cambi|eleg|seleccion|eleg[ií]).{0,25}(localidad|ciudad|zona|provincia|ubicaci)|^(mi |tu )?(localidad|ciudad|zona)\b/i;
+    const cands = [...document.querySelectorAll('a, button, [role="button"], [data-toggle], [data-bs-toggle], [onclick]')].filter(e => visible(e) && (opener.test(textOf(e)) || /localidad|ciudad|location/i.test(`${e.id} ${e.className} ${e.getAttribute('data-target') || ''} ${e.getAttribute('href') || ''}`)) && textOf(e).length < 80);
+    const pick = cands.find(e => !/^https?:/.test(e.getAttribute('href') || '') || /#/.test(e.getAttribute('href') || '')) || null;
+    if (!pick) return { ok: false };
+    const current = textOf(pick).replace(opener, '').replace(/[:|]/g, '').trim().slice(0, 40);
+    pick.click();
+    return { ok: true, label: textOf(pick).slice(0, 40), current };
   }
 
   if (action === 'revealPage') {

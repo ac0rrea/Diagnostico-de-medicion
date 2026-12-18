@@ -223,6 +223,9 @@ function applySuite({ def, names, state, notes, suite, sentNames, tested }) {
     if (state === 'No verificable') {
       if (total > 0) { state = 'Correcto'; notes.length = 0; notes.push(`Verificado con GA4: ${fmt(total)} en los últimos 28 días${label}. Los parámetros no se pudieron revisar en el recorrido.`); }
       else { state = 'No detectado'; notes.length = 0; notes.push('GA4 no registró este evento en los últimos 28 días.'); }
+    } else if (state === 'No detectado' && thanks && !(total > 0)) {
+      notes.length = 0;
+      notes.push('Se activa al cargar la página de gracias, y en el envío de prueba el sitio no llegó a esa página.');
     } else if (state === 'No detectado' && total > 0 && thanks) {
       // La conversión se activa en la página de gracias: sin llegar a esa página no puede aparecer.
       state = 'Parcial';
@@ -244,6 +247,10 @@ function applySuite({ def, names, state, notes, suite, sentNames, tested }) {
         if (state === 'Correcto') state = 'Parcial';
       }
     }
+  }
+  if (!history && thanks && state === 'No detectado' && tested) {
+    notes.length = 0;
+    notes.push('Se activa al cargar la página de gracias, y en el envío de prueba el sitio no llegó a esa página.');
   }
   if ((def.conversion || def.step === 'purchase') && keyEvents && state !== 'Pendiente') {
     const measured = [...new Set([...sentNames, ...names.filter(n => history?.[n] > 0)])];
