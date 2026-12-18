@@ -103,7 +103,7 @@ export function buildInsights(session, result) {
   }
 
   // 2. Eventos críticos que no se miden o fallan. Las conversiones que GTM cuenta al cargar la página van en su propio hallazgo.
-  const realName = r => (r.notes.join(' ').match(/Se mide como ([\w-]+)/) || [])[1] || r.name;
+  const realName = r => r.measuredAs || (r.notes.join(' ').match(/Se mide como ([\w-]+)/) || [])[1] || r.name;
   const onLoad = r => /al cargar la página|vista de página|sin que se enviara/.test(r.notes.join(' '));
   const badCritical = critical.filter(r => ['No detectado', 'Con errores'].includes(r.state) && !(r.conversion && onLoad(r)));
   for (const r of badCritical) {
@@ -112,6 +112,14 @@ export function buildInsights(session, result) {
       text: `${why(r.name)}${notFired && r.inGtm ? ' En Tag Manager está configurado, pero no se dispara.' : ''}${!notFired ? ` Detalle: ${r.notes.join(' ')}` : ''}`,
       who: 'Analítica y desarrollo' });
     steps.push(notFired ? (r.inGtm ? `Revisar el disparador de ${realName(r)} en GTM: está configurado pero no se activa.` : `Implementar el evento ${r.name} (${plain(r)}).`) : `Corregir ${realName(r)} (${plain(r)}): ver el detalle en el anexo.`);
+  }
+
+  // 2b. La conversión se activa en la página de gracias, pero el envío de prueba no la registró.
+  for (const r of critical.filter(r => r.conversion && r.state === 'Parcial' && /página de gracias/.test(r.notes.join(' ')) && /En el envío de prueba no llegó/.test(r.notes.join(' ')))) {
+    findings.push({ light: 'warn', tag: 'A revisar', title: 'El envío de prueba no registró la conversión',
+      text: `${realName(r)} se activa al cargar la página de gracias, y GA4 la registra (${(r.notes[0].match(/registró ([\d.]+)/) || [])[1] || 'con datos'} en 28 días). En el envío de prueba no apareció: puede que el formulario probado termine en otra página, o en otro sitio con su propia medición.`,
+      who: 'Analítica' });
+    steps.push(`Confirmar que cada formulario termina en una página de gracias que active ${realName(r)} (o el evento de su propia propiedad).`);
   }
 
   // 3. Eventos que llegan sin valor, moneda o productos.
@@ -187,11 +195,20 @@ export function buildInsights(session, result) {
   }
 
   // 8. Recomendados que faltan.
-  const missingRec = rows.filter(r => r.tier === 'recomendado' && r.state === 'No detectado');
+  // Los que ya están en GTM pero no se activaron se revisan; los que no están, se suman.
+  const missingRec = rows.filter(r => r.tier === 'recomendado' && r.state === 'No detectado' && !r.inGtm);
+  const idleRec = rows.filter(r => ['recomendado', 'buena_practica'].includes(r.tier) && r.inGtm && (r.state === 'No detectado' || (r.state === 'Parcial' && /no se disparó en el recorrido/.test(r.notes.join(' ')))));
   if (missingRec.length) {
     findings.push({ light: 'warn', tag: 'Mejora', title: missingRec.length === 1 ? 'Falta un evento recomendado' : `Faltan ${missingRec.length} eventos recomendados`,
       text: `No se registran estas acciones: ${list(missingRec.map(plain))}. ${missingRec.map(r => why(r.name)).filter(Boolean)[0] || ''}`, who: 'Analítica' });
     steps.push(`Sumar ${list(missingRec.map(r => r.name))}.`);
+  }
+  if (idleRec.length) {
+    const ctaLabel = ((session.steps?.cta?.note || '').match(/"([^"]+)"/) || [])[1];
+    const touched = r => r.step === 'cta' && ctaLabel ? ` (se tocó "${ctaLabel}")` : '';
+    findings.push({ light: 'warn', tag: 'A revisar', title: idleRec.length === 1 ? 'Un evento configurado no se activó' : `${idleRec.length} eventos configurados no se activaron`,
+      text: `${list(idleRec.map(r => `${r.name}${touched(r)}`))} ${idleRec.length === 1 ? 'está' : 'están'} en Tag Manager, pero en el recorrido no ${idleRec.length === 1 ? 'se activó' : 'se activaron'}${idleRec.some(r => r.history > 0) ? (idleRec.length === 1 ? ', aunque GA4 lo registra en otras visitas' : ', aunque GA4 los registra en otras visitas') : ''}. Puede que el activador cubra solo algunos botones o páginas: en el anexo está la condición de cada uno.`, who: 'Analítica' });
+    steps.push(`Revisar en GTM el activador de ${list(idleRec.map(r => r.name))} para que cubra todos los botones que hacen esa acción.`);
   }
 
   // 8a. Formularios: en qué paso se mide y en cuál no.
@@ -296,7 +313,8 @@ export function buildInsights(session, result) {
   const inflated = inflatedFinding(findings);
   if (inflated) {
     title = profile === 'leads' ? 'Las conversiones se cuentan <b>sin que nadie envíe</b> el formulario' : 'Las ventas se cuentan <b>sin que nadie compre</b>';
-    lead = profile === 'leads' ? `La conversión de ${site} se dispara al abrir el formulario. Hoy los reportes muestran más solicitudes de las reales y las campañas aprenden de datos equivocados.`
+    const atOpen = rows.some(r => r.conversion && /sin que se enviara/.test(r.notes.join(' ')));
+    lead = profile === 'leads' ? `La conversión de ${site} se dispara ${atOpen ? 'al abrir el formulario' : 'al cargar una página, no al enviar el formulario'}. Hoy los reportes muestran más solicitudes de las reales y las campañas aprenden de datos equivocados.`
       : `La conversión de ${site} se dispara al cargar una página, no al terminar la compra. Hoy los reportes muestran más ventas de las reales y las campañas aprenden de datos equivocados.`;
   } else if (profile === 'leads' && blind.length) {
     title = 'No se puede ver <b>en qué paso</b> se abandonan los formularios';

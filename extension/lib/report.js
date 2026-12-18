@@ -29,8 +29,10 @@ export function suiteForEval(session) {
   if (!suite || suite.loading) return null;
   const ga4 = suite.ga4 && !suite.ga4.error ? suite.ga4 : null;
   const gtmIssues = Object.values(suite.gtm || {}).flatMap(c => c.issues || []);
-  if (!ga4 && !gtmIssues.length) return null;
-  return { history: ga4?.history || null, keyEvents: ga4?.keyEvents || null, purchase: ga4?.purchase || null, gtmIssues };
+  const gtmTriggers = {};
+  for (const c of Object.values(suite.gtm || {})) for (const e of c.ga4Events || []) if (!e.paused && e.eventName) (gtmTriggers[e.eventName] ||= []).push(...(e.triggers || []));
+  if (!ga4 && !gtmIssues.length && !Object.keys(gtmTriggers).length) return null;
+  return { history: ga4?.history || null, keyEvents: ga4?.keyEvents || null, purchase: ga4?.purchase || null, gtmIssues, gtmTriggers };
 }
 
 // Dónde están los botones de WhatsApp y teléfono (ej.: "WhatsApp: encabezado en somosflux.com y botón flotante en imowi.somosflux.com").
@@ -278,7 +280,7 @@ ${formsAnnex(ins.forms)}
 
 <footer class="band"><div class="wrap">
 <span>WE ARE · Diagnóstico de medición digital</span>
-<span class="meta">// FUENTE: RECORRIDO CON LA EXTENSIÓN DE EVENTOS GA4${suiteSentence(session) ? ' + API DE GA4 Y GTM' : ''} · ${esc(date.toLocaleString('es-AR'))}${session.journey?.platform ? ` · ${esc(session.journey.platform.toUpperCase())}` : ''}</span>
+<span class="meta">// FUENTE: RECORRIDO CON LA EXTENSIÓN DE EVENTOS GA4${globalThis.chrome?.runtime?.getManifest ? ` V${esc(chrome.runtime.getManifest().version)}` : ''}${suiteSentence(session) ? ' + API DE GA4 Y GTM' : ''} · ${esc(date.toLocaleString('es-AR'))}${session.journey?.platform ? ` · ${esc(session.journey.platform.toUpperCase())}` : ''}</span>
 </div></footer>
 </body></html>`;
 }
@@ -310,7 +312,11 @@ ${p?.total ? `<div class="mini"><div><div class="num">${n(p.total)}</div><small>
 ${top.length ? `<p style="margin-top:14px">Eventos más frecuentes:</p><div class="bars">${top.map(([name, c]) => `<div class="bar"><code>${e(name)}</code><i style="width:${Math.max(2, Math.round(c / max * 100))}%"></i><span>${n(c)}</span></div>`).join('')}</div>` : ''}</div>`);
   } else if (ga4?.error) cards.push(`<div class="card"><div class="kind">GA4</div><span class="light l-warn">${e(ga4.error)}</span></div>`);
   for (const [id, c] of Object.entries(suite.gtm || {})) {
-    if (c.error) { cards.push(`<div class="card"><div class="kind">TAG MANAGER</div><div class="tid">${e(id)}</div><span class="light l-warn">${e(c.error)}</span></div>`); continue; }
+    if (c.error) {
+      const ids = session.gtm?.[id]?.measurementIds || [];
+      const why = /no tiene acceso/.test(c.error) ? `La cuenta conectada no tiene acceso a este contenedor${ids.length ? ` (el que envía a ${ids.join(', ')})` : ''}. Lo que se ve en el sitio sí se revisó; para ver sus activadores y versiones hace falta acceso de lectura.` : c.error;
+      cards.push(`<div class="card"><div class="kind">TAG MANAGER</div><div class="tid">${e(id)}</div><span class="light l-idle">Sin acceso</span><p>${e(why)}</p></div>`); continue;
+    }
     const rows = c.ga4Events.filter(x => x.eventName).slice(0, 40);
     cards.push(`<div class="card" style="grid-column:1/-1"><div class="kind">TAG MANAGER · VERSIÓN PUBLICADA</div><h3>${e(c.name)} <span class="meta">${e(id)}</span></h3>
 <div class="mini"><div><div class="num">${e(c.versionId)}</div><small>versión publicada${c.versionName ? ` · ${e(c.versionName)}` : ''}</small></div><div><div class="num">${c.ga4Events.length}</div><small>etiquetas de eventos GA4</small></div><div><div class="num${c.pendingChanges ? ' o' : ''}">${c.pendingChanges || 0}</div><small>cambios sin publicar</small></div></div>

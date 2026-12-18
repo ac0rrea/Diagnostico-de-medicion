@@ -181,7 +181,31 @@ test('GTM por API: conversión que se activa al cargar la página, pausadas y ca
   assert.ok(kinds.includes('conversion_on_load:form_submit_venta'));
   assert.ok(!kinds.includes('conversion_on_load:generate_lead'));
   assert.ok(kinds.includes('paused:view_item_list'));
-  assert.match(out.issues.find(i => i.kind === 'conversion_on_load').text, /Page Path contains \/contratacion/);
+  assert.match(out.issues.find(i => i.kind === 'conversion_on_load').text, /Page Path contiene \/contratacion/);
+
+  // Página de gracias: no es una conversión inflada.
+  const gracias = analyzeGtmVersion({
+    trigger: [{ triggerId: '20', name: 'Página gracias', type: 'pageview', filter: [{ type: 'startsWith', parameter: [p('arg0', '{{Page Path}}'), p('arg1', '/gracias/')] }] },
+      { triggerId: '21', name: 'Clic en contratar plan', type: 'click', filter: [{ type: 'contains', parameter: [p('arg0', '{{Click Classes}}'), p('arg1', 'button-plan')] }] }],
+    tag: [{ name: 'GA4 venta', type: 'gaawe', parameter: [p('eventName', 'form_submit_venta')], firingTriggerId: ['20'] },
+      { name: 'GA4 select', type: 'gaawe', parameter: [p('eventName', 'select_item')], firingTriggerId: ['21'] }]
+  }, { conversionPattern: pattern });
+  assert.deepEqual(gracias.issues.map(i => i.kind), ['conversion_on_thanks']);
+  const triggers = Object.fromEntries(gracias.ga4Events.map(e => [e.eventName, e.triggers]));
+  const res = evaluate({ profile: 'leads', hits: [], configured: new Set(['form_submit_venta', 'select_item']), covered: new Set(['plans', 'cta', 'form', 'submit']), testSince: 5,
+    suite: { history: { form_submit_venta: 3760, select_item: 32 }, keyEvents: ['form_submit_venta'], gtmIssues: gracias.issues, gtmTriggers: triggers } });
+  const conv = res.rows.find(r => r.conversion);
+  assert.equal(conv.state, 'Parcial');
+  assert.equal(conv.measuredAs, 'form_submit_venta');
+  assert.match(conv.notes.join(' '), /página de gracias/);
+  assert.ok(!/al cargar la página, no al completar/.test(conv.notes.join(' ')));
+  const sel = res.rows.find(r => r.name === 'select_item');
+  assert.match(sel.notes.join(' '), /Click Classes contiene button-plan/);
+  const { buildInsights } = await import('../lib/insights.js');
+  const ins = buildInsights({ origin: 'https://s.com', profile: 'leads', gaIds: ['G-1'], uaIds: [], steps: {}, covered: [], hits: [] }, res);
+  assert.ok(!ins.findings.some(f => /infladas/.test(f.title)));
+  assert.ok(ins.findings.some(f => f.title === 'El envío de prueba no registró la conversión'));
+  assert.ok(!ins.steps.some(s => /generate_lead/.test(s)));
 });
 
 test('GA4 por API: completa lo que no se pudo verificar y marca eventos clave', async () => {

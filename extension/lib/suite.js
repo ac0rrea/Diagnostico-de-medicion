@@ -16,8 +16,21 @@ function conditions(trigger) {
   return all.map(f => {
     const a = (f.parameter || []).find(p => p.key === 'arg0')?.value || '';
     const b = (f.parameter || []).find(p => p.key === 'arg1')?.value || '';
-    return `${a.replace(/[{}]/g, '')} ${f.type} ${b}`.trim();
+    const op = OPS[f.type] || f.type;
+    return `${a.replace(/[{}]/g, '')} ${f.negate ? 'no ' : ''}${op} ${b}`.trim();
   });
+}
+const OPS = { contains: 'contiene', startsWith: 'empieza con', endsWith: 'termina con', equals: 'es igual a', matchRegex: 'coincide con', cssSelector: 'coincide con el selector', greater: 'mayor que', less: 'menor que' };
+// Página de gracias o de confirmación: solo se ve después de enviar.
+const THANKS = /gracias|thank|confirm|exito|éxito|success|enviad|recibid|finaliz/i;
+function triggerConditions(t) {
+  const out = conditions(t);
+  if (t.type === 'elementVisibility') {
+    const sel = param(t, 'elementSelector') || param(t, 'elementId');
+    const ratio = param(t, 'onScreenRatio');
+    if (sel) out.unshift(`elemento ${sel} visible${ratio ? ` al ${ratio}%` : ''}`);
+  }
+  return out;
 }
 
 /** version: respuesta de versions:live. changes: workspaceChange de los espacios de trabajo. */
@@ -28,7 +41,9 @@ export function analyzeGtmVersion(version, { changes = [], conversionPattern = n
     if (id === ALL_PAGES_ID) return { id, name: 'All Pages', type: 'pageview', label: 'Todas las páginas', pageLoad: true, conditions: [] };
     const t = triggers[id];
     if (!t) return { id, name: `Disparador ${id}`, type: '', label: 'Desconocido', pageLoad: false, conditions: [] };
-    return { id, name: t.name, type: t.type, label: TRIGGER_LABEL[t.type] || t.type, pageLoad: PAGE_LOAD_TRIGGERS.has(t.type), conditions: conditions(t) };
+    const conds = triggerConditions(t);
+    const pageLoad = PAGE_LOAD_TRIGGERS.has(t.type);
+    return { id, name: t.name, type: t.type, label: TRIGGER_LABEL[t.type] || t.type, pageLoad, thanks: pageLoad && conds.some(c => THANKS.test(c)), conditions: conds };
   };
   const ga4Events = [];
   const measurementIds = new Set();
@@ -53,7 +68,12 @@ export function analyzeGtmVersion(version, { changes = [], conversionPattern = n
     const isConversion = conversionPattern ? conversionPattern.test(ev.eventName) : /^(purchase|generate_lead)$/.test(ev.eventName);
     if (ev.paused) issues.push({ kind: 'paused', event: ev.eventName, tag: ev.tagName, text: `La etiqueta "${ev.tagName}" (${ev.eventName}) está pausada.` });
     if (!ev.triggers.length && !ev.paused) issues.push({ kind: 'no_trigger', event: ev.eventName, tag: ev.tagName, text: `La etiqueta "${ev.tagName}" no tiene disparador: nunca se activa.` });
-    const loadTriggers = ev.triggers.filter(t => t.pageLoad);
+    const loadTriggers = ev.triggers.filter(t => t.pageLoad && !t.thanks);
+    const thanksTriggers = ev.triggers.filter(t => t.thanks);
+    if (isConversion && thanksTriggers.length && !loadTriggers.length) {
+      issues.push({ kind: 'conversion_on_thanks', event: ev.eventName, tag: ev.tagName,
+        text: `La conversión "${ev.eventName}" se activa al cargar la página de gracias (${thanksTriggers.flatMap(t => t.conditions).join('; ')}), que solo se ve después de enviar. Está bien armado, siempre que esa página no se pueda abrir sin enviar el formulario.` });
+    }
     if (isConversion && loadTriggers.length) {
       issues.push({ kind: 'conversion_on_load', event: ev.eventName, tag: ev.tagName,
         text: `La conversión "${ev.eventName}" (etiqueta "${ev.tagName}") se activa con "${loadTriggers.map(t => t.name).join(', ')}", que es de tipo ${loadTriggers.map(t => t.label.toLowerCase()).join(', ')}: se cuenta al cargar la página, no al completar la acción.${loadTriggers.some(t => t.conditions.length) ? ` Condiciones: ${loadTriggers.flatMap(t => t.conditions).join('; ')}.` : ''}` });

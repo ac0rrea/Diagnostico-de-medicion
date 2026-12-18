@@ -58,6 +58,17 @@ async function blockPopups(tabId) {
   } }).catch(() => {});
 }
 
+// Espera hasta ms a que llegue a GA4 un evento que no sea de página (GA4 manda los eventos en tandas).
+async function waitEvents(tabId, api, since, ms) {
+  const start = Date.now();
+  const names = () => [...new Set((api.getSession(tabId)?.hits || []).filter(h => (h.ts || 0) >= since - 200 && !/^(page_view|user_engagement|scroll|session_start|first_visit)$/.test(h.name)).map(h => h.name))];
+  while (Date.now() - start < ms) {
+    if (names().length) { await sleep(800); break; }
+    await sleep(500);
+  }
+  return names();
+}
+
 async function currentUrl(tabId) {
   return (await chrome.tabs.get(tabId)).url;
 }
@@ -110,7 +121,10 @@ export async function runJourney(tabId, api) {
       let leadsError = null;
       await runLeads(tabId, api, { origin, check, step, ok, fail, hitSince, gateDone }).catch(error => { leadsError = error; });
       if (leadsError && /frenó/.test(leadsError.message)) throw leadsError;
-      await runFormMap(tabId, api, { origin, check, step, ok, fail });
+      await runFormMap(tabId, api, { origin, check, step, ok, fail }).catch(error => {
+        if (/frenó/.test(error.message)) throw error;
+        fail('forms', `El mapa de formularios se cortó (${error.message}). Volvé a correr el diagnóstico.`);
+      });
       if (leadsError) throw leadsError;
       api.setJourney(tabId, { running: false, currentStep: '', message: 'Recorrido terminado. No se envió ningún formulario.' });
       return;
@@ -341,7 +355,13 @@ async function runLeads(tabId, api, { check, step, ok, fail, hitSince, gateDone 
       if (scan?.ctas >= 1 && scan?.prices >= 1) break;
     }
   }
-  if (scan?.ctas >= 1) ok('plans', `Planes en ${new URL(await currentUrl(tabId)).pathname} (${scan.ctas} botones para contratar).`);
+  if (scan?.ctas >= 1) {
+    // Se recorre la página como una persona, para que se activen los disparadores de visibilidad (ej.: view_item_list).
+    const ts = Date.now();
+    await inPage(tabId, 'revealPage').catch(() => null);
+    await waitEvents(tabId, api, ts, 8000);
+    ok('plans', `Planes en ${new URL(await currentUrl(tabId)).pathname} (${scan.ctas} botones para contratar).`);
+  }
   else { fail('plans', 'No encontré una página con planes y botones para contratar. Abrila a mano.'); throw new Error('faltan los planes'); }
   check();
 
@@ -349,14 +369,16 @@ async function runLeads(tabId, api, { check, step, ok, fail, hitSince, gateDone 
   step('contact', 'Tocando el botón de WhatsApp o teléfono…');
   const beforeContact = await currentUrl(tabId);
   await blockPopups(tabId);
+  const contactTs = Date.now();
   const contact = await inPage(tabId, 'clickContact', 'visible');
-  await sleep(2500);
+  // GA4 junta los eventos y los manda unos segundos después: se espera a que lleguen.
+  const contactEvents = contact?.ok ? await waitEvents(tabId, api, contactTs, 9000) : [];
   // Si el sitio igual navegó a WhatsApp, se vuelve a la página de planes.
   if (new URL(await currentUrl(tabId)).host !== new URL(beforeContact).host) {
     await chrome.tabs.update(tabId, { url: beforeContact });
     await waitForLoad(tabId, { settle: 2500 });
   }
-  if (contact?.ok) ok('contact', `Clic en ${contact.kind} (${contact.place}${contact.hidden ? ', sin poder abrir el menú' : ''}), sin abrir la conversación.`);
+  if (contact?.ok) ok('contact', `Clic en ${contact.kind} (${contact.place}${contact.hidden ? ', sin poder abrir el menú' : ''}), sin abrir la conversación.${contactEvents.length ? ` Llegó: ${contactEvents.join(', ')}.` : ' No llegó ningún evento.'}`);
   else api.markStep(tabId, 'contact', 'pending', 'No hay WhatsApp ni teléfono en esta página: se busca en el resto del sitio.');
   check();
 
@@ -479,7 +501,7 @@ async function runFormMap(tabId, api, { origin, check, step, ok, fail }) {
       const ts = Date.now();
       await blockPopups(tabId);
       const r = await inPage(tabId, 'clickContact');
-      await sleep(3000);
+      if (r?.ok) await waitEvents(tabId, api, ts, 9000);
       if (new URL(await currentUrl(tabId)).host !== new URL(page).host) await openAndWait(tabId, page, 1500);
       const cur = api.getSession(tabId);
       const evs = [...new Set([...(cur?.hits || []), ...(cur?.dl || [])].filter(h => (h.ts || 0) >= ts - 200).map(h => h.name).filter(n => !/^(gtm\.|page_view$|user_engagement$|scroll$)/.test(n)))];
@@ -703,6 +725,15 @@ function pageAction(action, arg) {
     const go = [...box.querySelectorAll('button, input[type="submit"], a')].find(e => visible(e) && /eleg|confirm|continu|aceptar|^ir$|ingresar|ver/i.test(textOf(e)));
     if (go) go.click(); else if (select.form) select.form.requestSubmit?.();
     return { ok: true, label: option.text.trim().slice(0, 60), navigates: true };
+  }
+
+  if (action === 'revealPage') {
+    return (async () => {
+      const step = Math.max(300, Math.round(innerHeight * 0.7));
+      for (let y = 0; y < document.documentElement.scrollHeight && y < 12000; y += step) { scrollTo(0, y); await new Promise(r => setTimeout(r, 450)); }
+      scrollTo(0, 0);
+      return { ok: true };
+    })();
   }
 
   if (action === 'leadScan') {
